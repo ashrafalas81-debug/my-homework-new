@@ -651,6 +651,11 @@ export default function Agent({
       return;
     }
     select("");
+    const imgs = (p.studentFigures || []).filter(f => f?.data).map(f => ({
+      title: f.caption || p.title,
+      src: f.data,
+      credit: f.credit || '',
+    }));
     configure({
       ...begin("deck", ""),
       title: p.title,
@@ -660,8 +665,11 @@ export default function Agent({
       university: p.cover.university,
       professor: p.cover.professor,
       course: p.cover.course,
-      refs: 0,
+      refs: p.sources?.length ? Math.min(20, p.sources.length) : 0,
+      webImages: true,
+      quality: "premium",
     });
+    if (imgs.length) say("لقيت " + imgs.length + " صور من البحث تقدر تستخدمها في العرض.");
   }
   function launch() {
     if (!setup || issue(setup)) return;

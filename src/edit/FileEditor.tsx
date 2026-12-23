@@ -6,14 +6,14 @@ import { readFile, toJpeg } from '../v6/readFile';
 import { validateProposal, type Proposal } from '../../shared/fileEdit';
 import { applyPdf, drawLayer, renderPage, suggestStyle } from './pdf';
 import { contextFor, manualPlan, readDocument, storage, type DocumentData, type Message, type Session } from './workspace';
-import { replaceParts, type Placement } from './office';
+import { replaceAllInOffice, replaceParts, type Placement } from './office';
 import './editor.css';
 
 const initialStyle = { top: 65, size: 16, color: '#122e49' };
 const assistant = (text: string) => ({ user: false, text });
 const names = { pdf:'صفحة', pptx:'شريحة', docx:'مجموعة فقرات', txt:'مجموعة سطور', md:'مجموعة سطور' };
 
-export default function FileEditor({back,seed}: {back: (file?:File) => void;seed?:{file:File;request:string}}) {
+export default function FileEditor({back,seed,onConvert}: {back: (file?:File) => void;seed?:{file:File;request:string};onConvert?: (file: File) => void}) {
   const [doc, setDoc] = useState<DocumentData>();
   const [current, setCurrent] = useState(1);
   const [paragraph, setParagraph] = useState(1);
@@ -23,6 +23,8 @@ export default function FileEditor({back,seed}: {back: (file?:File) => void;seed
   const [previous, setPrevious] = useState<File>();
   const [messages, setMessages] = useState<Message[]>([]);
   const [message, setMessage] = useState('');
+  const [quickFind, setQuickFind] = useState('');
+  const [quickReplace, setQuickReplace] = useState('');
   const [attachment, setAttachment] = useState<File>();
   const [plan, setPlan] = useState<Proposal>();
   const [picture, setPicture] = useState<HTMLImageElement>();
@@ -231,9 +233,12 @@ export default function FileEditor({back,seed}: {back: (file?:File) => void;seed
   </label>;
 
   return <main className="ed">
-    <header><button onClick={()=>back(doc?.file)}>→ {seed?"للشات":"الرئيسية"}</button><h1>عدّل ملفك</h1>
-      {doc && <button className="primary" disabled={locked || !!plan} onClick={() =>
-        download(doc.file,doc.file.name.replace(/(\.[^.]+)$/,'-edited$1'))}>تنزيل نسخة ↓</button>}</header>
+    <header><button onClick={()=>back(doc?.file)}>→ {seed?.request?"للشات":"الرئيسية"}</button><h1>عدّل وحوّل ملفك</h1>
+      {doc && <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        {onConvert && <button disabled={locked || !!plan} onClick={() => onConvert(doc.file)}>🔄 حوّل لصيغة تانية</button>}
+        <button className="primary" disabled={locked || !!plan} onClick={() =>
+          download(doc.file,doc.file.name.replace(/(\.[^.]+)$/,'-edited$1'))}>تنزيل نسخة ↓</button>
+      </div>}</header>
     {error && <p className="ed-error" role="alert">{error}</p>}
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {busy && <p role="status">{busy} <button onClick={() => controller.current?.abort()}>إيقاف</button></p>}
@@ -302,6 +307,20 @@ export default function FileEditor({back,seed}: {back: (file?:File) => void;seed
                 }}/></label>
               </> : <button disabled={locked || !lines[paragraph-1]} onClick={() => propose(manualPlan('replace',current,paragraph,lines[paragraph-1]))}>تعديل النص المحدد</button>}
             </div>
+            {!pdf && <details className="cover-box" style={{marginTop:8}}>
+              <summary>⚡ استبدال نصي سريع في كل الملف (مجانًا بدون AI)</summary>
+              <div style={{display:'grid',gap:6,marginTop:6}}>
+                <input dir="auto" placeholder="النص القديم (مثال: اسم الطالب أو الدكتور)" value={quickFind} disabled={locked} onChange={e => setQuickFind(e.target.value)} />
+                <input dir="auto" placeholder="النص الجديد" value={quickReplace} disabled={locked} onChange={e => setQuickReplace(e.target.value)} />
+                <button type="button" className="primary" disabled={locked || !quickFind.trim()} onClick={() => run('بستبدل النص في كل الملف…', async signal => {
+                  const { blob, count } = await replaceAllInOffice(doc.file, doc.format, quickFind, quickReplace, signal);
+                  const nextFile = new File([blob], doc.file.name, { type: doc.file.type || blob.type, lastModified: Date.now() });
+                  const note = `تم استبدال «${quickFind}» بـ «${quickReplace}» في ${count} ${count === 1 ? 'موضع' : 'مواضع'} مع الحفاظ على التصميم الأصلي ✅`;
+                  setQuickFind(''); setQuickReplace('');
+                  await load(nextFile, signal, { file: nextFile, previous: doc.file, current, messages: [...messages, assistant(note)] });
+                })}>استبدال في كل الملف ⚡</button>
+              </div>
+            </details>}
           </> : <>
             <b>{plan.action === 'page' ? 'صفحة جديدة بعد صفحة '+unit : plan.action === 'replace' ? 'استبدال نص الفقرة '+plan.paragraph : layerMode ? 'إضافة على '+names[doc.format]+' '+unit : 'إضافة بعد الفقرة '+plan.paragraph}</b>
             {plan.action === 'replace' && <label>النص الحالي<textarea dir="auto" value={plan.before} onChange={e=>setPlan({...plan,before:e.target.value})}/></label>}

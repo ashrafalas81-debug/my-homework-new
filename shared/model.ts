@@ -147,6 +147,7 @@ export type Source = {
   doi: string | null;
   url: string;
   abstract: string;
+  fullText?: string;
   accessLevel: 'metadata' | 'abstract';
   publicationTypes: string[];
   retracted: boolean;

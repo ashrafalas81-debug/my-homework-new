@@ -9,10 +9,10 @@ import { projectReferences, researchReview } from './researchReview';
 import type { AcademicSection, Source } from '../../shared/model';
 import { cited, ref } from '../../shared/model';
 import { fontCss, findImage, rasterize } from './slides';
-import { icon } from './templates';
+import { formatCoverNames, icon, type NameLayout } from './templates';
 import type { V6Project } from './types';
 
-export type DocTheme = 'academic' | 'modern' | 'clinical' | 'elegant';
+export type DocTheme = 'white' | 'academic' | 'modern' | 'clinical' | 'elegant';
 export type DocStyle = { theme: DocTheme; size: 'compact' | 'normal' | 'large' };
 export const DEFAULT_DOC_STYLE: DocStyle = { theme: 'modern', size: 'normal' };
 
@@ -25,6 +25,7 @@ export type DocFormat = {
   toc: boolean;
   abstract: boolean;
   referencesPage?: boolean;
+  nameLayout?: NameLayout;
   header: string;
   /** Free design layer written by the AI from the student's words (sanitised CSS scoped to .mp). */
   css?: string;
@@ -67,6 +68,7 @@ export function parts(text: string): { list: boolean; lines: string[]; heading?:
 
 type T = { name: string; heading: string; body: string; ink: string; muted: string; accent: string; accent2: string; tint: string; cover: string; coverInk: string };
 export const DOC_THEMES: Record<DocTheme, T> = {
+  white: { name: 'أبيض نظيف', heading: 'Montserrat', body: 'Inter', ink: '#0F172A', muted: '#475569', accent: '#0E7C86', accent2: '#2563EB', tint: '#F8FAFC', cover: '#FFFFFF', coverInk: '#0F172A' },
   modern: { name: 'طبي عصري', heading: 'Montserrat', body: 'Inter', ink: '#13212F', muted: '#5B6B7C', accent: '#0E7C86', accent2: '#6D5DFC', tint: '#EEF7F7', cover: '#0B1B2B', coverInk: '#FFFFFF' },
   academic: { name: 'أكاديمي كلاسيكي', heading: 'Playfair Display', body: 'Lato', ink: '#1E1A17', muted: '#6B625A', accent: '#7A1F3D', accent2: '#B8902A', tint: '#FAF4EC', cover: '#24130F', coverInk: '#FFF8EE' },
   clinical: { name: 'هادي ونظيف', heading: 'Poppins', body: 'Open Sans', ink: '#0B1F3A', muted: '#5A6B85', accent: '#1D5FD0', accent2: '#0EA5A4', tint: '#EFF4FF', cover: '#F3F7FF', coverInk: '#0B1F3A' },
@@ -280,27 +282,42 @@ function coverPage(p: V6Project, t: T, rtl: boolean, image: string | null) {
   const lab = p.kind === 'lab';
   const kind = rtl ? (lab ? 'تقرير معملي' : p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي') : (lab ? 'Laboratory Report' : p.ro?.assignment ? 'Assignment' : 'Academic Research Paper');
   const L = rtl ? { student: 'إعداد', university: 'الجامعة', faculty: 'الكلية', course: 'المادة', professor: 'إشراف', date: 'التاريخ' } : { student: 'Prepared by', university: 'University', faculty: 'Faculty', course: 'Course', professor: 'Supervised by', date: 'Date' };
-  const info = (['student', 'university', 'faculty', 'course', 'professor'] as const).filter(k => c[k]?.trim()).map(k => `<div><small>${L[k]}</small><b>${esc(c[k])}</b></div>`);
+  const parsed = formatCoverNames(c.student, p.docFormat?.nameLayout || 'auto');
+  const studentCell = c.student?.trim()
+    ? parsed.names.length > 1 && parsed.mode !== 'inline'
+      ? `<div class="full"><small>${L.student}</small><ol class="snames ${parsed.mode === 'columns' ? 'cols2' : 'list'}">${parsed.names.map((nm, i) => `<li><b>${i + 1}</b><span>${esc(nm)}</span></li>`).join('')}</ol></div>`
+      : `<div><small>${L.student}</small><b>${esc(parsed.names.length > 1 ? parsed.names.join(' · ') : c.student)}</b></div>`
+    : '';
+  const info = [
+    ...(studentCell ? [studentCell] : []),
+    ...(['university', 'faculty', 'course', 'professor'] as const).filter(k => c[k]?.trim()).map(k => `<div><small>${L[k]}</small><b>${esc(c[k])}</b></div>`),
+  ];
   info.push(`<div><small>${L.date}</small><b>${esc(c.date || new Date().toLocaleDateString(rtl ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))}</b></div>`);
-  const dark = t.cover !== '#F3F7FF';
+  const dark = !['#FFFFFF', '#F3F7FF'].includes(t.cover.toUpperCase());
   const cs = p.coverStyle || { nameScale: 1, titleScale: 1 };
   const titleSize = Math.round(Math.max(30, Math.min(44, Math.round(44 * Math.sqrt(60 / Math.max(60, p.title.length))))) * cs.titleScale);
   return `<style>
-.cv{position:absolute;inset:0;background:${t.cover};color:${t.coverInk}}
-.cv .top{position:absolute;top:0;left:0;right:0;height:520px;overflow:hidden}
-.cv .top img{width:${PW}px;height:520px;object-fit:cover;display:block}
+.cv{position:absolute;inset:0;background:${t.cover};color:${t.coverInk}${!dark ? ';border-top:10px solid ' + t.accent : ''}}
+.cv .top{position:absolute;top:0;left:0;right:0;height:490px;overflow:hidden}
+.cv .top img{width:${PW}px;height:490px;object-fit:cover;display:block}
 .cv .top .shade{position:absolute;inset:0;background:linear-gradient(180deg,${t.cover}00 30%,${t.cover} 100%)}
 .cv .pattern{position:absolute;inset:0}
 .cv .brand{position:absolute;top:40px;${rtl ? 'right' : 'left'}:${M.side}px;max-height:86px;max-width:240px;object-fit:contain;z-index:2;background:#fff;border-radius:10px;padding:6px}
 .cv .brand b{background:${t.accent};color:#fff;border-radius:7px;padding:3px 9px;font-family:var(--h)}
-.cv .main{position:absolute;left:${M.side}px;right:${M.side}px;top:470px}
+.cv .main{position:absolute;left:${M.side}px;right:${M.side}px;top:430px}
 .cv .kind{display:flex;align-items:center;gap:12px;font-weight:800;font-size:13px;letter-spacing:3px;text-transform:uppercase;color:${dark ? t.accent2 : t.accent}}
 .cv .kind:before{content:'';width:40px;height:3px;background:currentColor;border-radius:2px}
-.cv h1{font-family:var(--h);font-weight:800;font-size:${titleSize}px;line-height:1.15;margin:18px 0 0;letter-spacing:-.5px}
-.cv .grid{position:absolute;left:${M.side}px;right:${M.side}px;bottom:76px;display:grid;grid-template-columns:1fr 1fr;gap:18px 40px;padding-top:26px;border-top:1px solid ${dark ? '#ffffff2e' : '#0000001f'}}
-.cv .grid small{display:block;font-size:${Math.round(11 * Math.min(1.4, cs.nameScale))}px;letter-spacing:1.4px;text-transform:uppercase;opacity:.7;margin-bottom:4px;font-weight:700}
+.cv h1{font-family:var(--h);font-weight:800;font-size:${titleSize}px;line-height:1.15;margin:16px 0 0;letter-spacing:-.5px}
+.cv .grid{position:absolute;left:${M.side}px;right:${M.side}px;bottom:68px;display:grid;grid-template-columns:1fr 1fr;gap:16px 36px;padding-top:24px;border-top:1px solid ${dark ? '#ffffff2e' : '#0000001f'}}
+.cv .grid .full{grid-column:1 / -1}
+.cv .grid small{display:block;font-size:${Math.round(11 * Math.min(1.4, cs.nameScale))}px;letter-spacing:1.4px;text-transform:uppercase;opacity:.7;margin-bottom:6px;font-weight:700}
 .cv .grid b{font-size:${Math.round(15 * cs.nameScale)}px;font-weight:700;line-height:1.3}
-</style><div class="cv"><div class="top">${image ? `<img src="${image}" alt=""><div class="shade"></div>` : `<svg class="pattern" width="${PW}" height="520" viewBox="0 0 ${PW} 520"><circle cx="${rtl ? 120 : 660}" cy="150" r="250" fill="${t.accent}" opacity=".22"/><circle cx="${rtl ? 220 : 560}" cy="250" r="160" fill="none" stroke="${t.accent2}" stroke-width="2" opacity=".6"/><circle cx="${rtl ? 220 : 560}" cy="250" r="210" fill="none" stroke="${t.coverInk}" stroke-width="1" stroke-dasharray="4 10" opacity=".35"/>${icon(p.kind === 'lab' ? 'microscope' : 'book-open', 120, t.coverInk).replace('<svg ', `<svg x="${rtl ? 160 : 500}" y="190" opacity=".85" `)}</svg><div class="shade"></div>`}</div>
+.cv .snames{list-style:none;margin:0;padding:0;display:grid;gap:6px 24px}
+.cv .snames.cols2{grid-template-columns:1fr 1fr}
+.cv .snames.list{grid-template-columns:1fr}
+.cv .snames li{display:flex;align-items:center;gap:9px;font-size:${Math.round(14.5 * cs.nameScale)}px;font-weight:700;line-height:1.25}
+.cv .snames li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:${dark ? t.cover : '#fff'};background:${dark ? t.accent2 : t.accent};flex:none}
+</style><div class="cv"><div class="top">${image ? `<img src="${image}" alt=""><div class="shade"></div>` : `<svg class="pattern" width="${PW}" height="490" viewBox="0 0 ${PW} 490"><circle cx="${rtl ? 120 : 660}" cy="150" r="250" fill="${t.accent}" opacity="${dark ? '.22' : '.10'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="155" fill="none" stroke="${t.accent2}" stroke-width="2" opacity="${dark ? '.6' : '.35'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="205" fill="none" stroke="${t.coverInk}" stroke-width="1" stroke-dasharray="4 10" opacity="${dark ? '.35' : '.18'}"/>${icon(p.kind === 'lab' ? 'microscope' : 'book-open', 112, t.coverInk).replace('<svg ', `<svg x="${rtl ? 164 : 504}" y="184" opacity="${dark ? '.85' : '.25'}" `)}</svg><div class="shade"></div>`}</div>
 ${p.logo && /^data:image\/(jpeg|png|webp);base64,/.test(p.logo) ? `<img class="brand" src="${p.logo}" alt="">` : ''}
 <div class="main"><div class="kind">${kind}</div><h1>${esc(p.title)}</h1></div>
 <div class="grid">${info.join('')}</div></div>`;
@@ -358,23 +375,29 @@ ${f.css || ''}</style><div class="mp"><div class="content" style="top:${M.top}px
   return { t, rtl, tocNames, f, ...best! };
 }
 
-export async function buildPremiumPdf(p: V6Project, st: DocStyle, onProgress: (text: string) => void) {
-  onProgress('بصمم الصفحات…');
+async function composeDocumentPages(p: V6Project, st: DocStyle) {
   const L = await layoutDocument(p, st);
   const footerText = p.cover.university || p.cover.faculty || '';
   const front = L.f.toc ? 2 : 1;
   const total = L.pages.length + front;
-  const label = L.rtl ? (p.kind === 'lab' ? 'تقرير معملي' : p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي') : (p.kind === 'lab' ? 'Laboratory Report' : p.ro?.assignment ? 'Assignment' : 'Research Paper');
+  const label = L.rtl
+    ? (p.kind === 'lab' ? 'تقرير معملي' : p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي')
+    : (p.kind === 'lab' ? 'Laboratory Report' : p.ro?.assignment ? 'Assignment' : 'Research Paper');
   // Only a picture the student picked. An automatic stock photo on an unrelated
   // topic (a gym shot on a wound-classification cover) reads as a mistake.
   const image = p.coverImage ?? null;
-  const style = `${await fontCss({ headingFont: L.t.heading, bodyFont: L.t.body } as any, true)}\n${css(L.t, L.k, L.rtl)}
-${L.f.css || ''}`;
+  const style = `${await fontCss({ headingFont: L.t.heading, bodyFont: L.t.body } as any, true)}\n${css(L.t, L.k, L.rtl)}\n${L.f.css || ''}`;
   const htmlPages = [
     coverPage(p, L.t, L.rtl, image),
     ...(L.f.toc ? [chrome(tocPage(L.tocNames, L.secPage, front + 1, L.rtl, L.f), p.title, label, 2, total, L.t, L.f, footerText)] : []),
     ...L.pages.map((inner, i) => chrome(inner, p.title, label, i + front + 1, total, L.t, L.f, footerText)),
   ];
+  return { L, htmlPages, style };
+}
+
+export async function buildPremiumPdf(p: V6Project, st: DocStyle, onProgress: (text: string) => void) {
+  onProgress('بصمم الصفحات…');
+  const { L, htmlPages, style } = await composeDocumentPages(p, st);
   const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   for (let i = 0; i < htmlPages.length; i++) {
@@ -387,17 +410,58 @@ ${L.f.css || ''}`;
   return { blob: pdf.output('blob'), pages: htmlPages.length };
 }
 
+/** True vector, selectable, print-ready A4 PDF via a clean print iframe (preserves copy/search & Turnitin text). */
+export async function printPremiumPdf(p: V6Project, st: DocStyle, onProgress: (text: string) => void) {
+  onProgress('بجهّز نسخة PDF نصّية للطباعة والحفظ…');
+  const { L, htmlPages, style } = await composeDocumentPages(p, st);
+  const safeTitle = esc(p.title || 'Document');
+  const pagesHtml = htmlPages.map(h => `<div class="print-page"><div class="mp" dir="${L.rtl ? 'rtl' : 'ltr'}">${h}</div></div>`).join('');
+  const docHtml = `<!doctype html><html dir="${L.rtl ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${safeTitle}</title><style>
+@page { size: ${PW}px ${PH}px; margin: 0; }
+html, body { margin: 0; padding: 0; background: #fff; }
+* { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; color-adjust: exact !important; }
+.print-page { width: ${PW}px; height: ${PH}px; overflow: hidden; page-break-after: always; break-after: page; position: relative; background: #fff; }
+.print-page:last-child { page-break-after: auto; break-after: auto; }
+${style}
+</style></head><body>${pagesHtml}</body></html>`;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none';
+  document.body.appendChild(frame);
+  const prevTitle = document.title;
+  const cleanup = () => {
+    document.title = prevTitle;
+    frame.remove();
+  };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('تعذّر فتح معاينة الطباعة.')), 12000);
+      frame.onload = () => { window.clearTimeout(timer); resolve(); };
+      frame.srcdoc = docHtml;
+    });
+    const fdoc = frame.contentDocument!;
+    await fdoc.fonts.ready;
+    const imgs = [...fdoc.querySelectorAll('img')];
+    await Promise.all(imgs.map(im => im.complete ? Promise.resolve() : new Promise<void>(r => { im.onload = () => r(); im.onerror = () => r(); })));
+    document.title = (p.title || 'document').replace(/[\\/:*?"<>|]+/g, ' ').trim();
+    const win = frame.contentWindow!;
+    win.addEventListener('afterprint', () => setTimeout(cleanup, 300), { once: true });
+    win.focus();
+    win.print();
+    // Safety cleanup if browser does not fire afterprint.
+    window.setTimeout(cleanup, 60_000);
+    return { pages: htmlPages.length };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
 /** Page images for the in-app preview of the designed PDF. */
 export async function previewPages(p: V6Project, st: DocStyle, max = 4) {
-  const L = await layoutDocument(p, st);
-  const footerText = p.cover.university || p.cover.faculty || '';
-  const front = L.f.toc ? 2 : 1;
-  const total = L.pages.length + front;
-  const label = p.ro?.assignment ? (L.rtl ? 'تكليف دراسي' : 'Assignment') : (L.rtl ? 'بحث أكاديمي' : 'Research Paper');
-  const style = `${await fontCss({ headingFont: L.t.heading, bodyFont: L.t.body } as any, true)}\n${css(L.t, L.k, L.rtl)}
-${L.f.css || ''}`;
-  const pages = [coverPage(p, L.t, L.rtl, p.coverImage ?? null), ...(L.f.toc ? [chrome(tocPage(L.tocNames, L.secPage, front + 1, L.rtl, L.f), p.title, label, 2, total, L.t, L.f, footerText)] : []), ...L.pages.slice(0, Math.max(0, max - front)).map((inner, i) => chrome(inner, p.title, label, i + front + 1, total, L.t, L.f, footerText))];
-  return { total, images: await Promise.all(pages.map(h => rasterize(h, style, PW, PH, 0.6, '#ffffff', L.rtl ? 'rtl' : 'ltr', 'mp'))) };
+  const { L, htmlPages, style } = await composeDocumentPages(p, st);
+  const subset = htmlPages.slice(0, Math.max(1, max));
+  return { total: htmlPages.length, images: await Promise.all(subset.map(h => rasterize(h, style, PW, PH, 0.6, '#ffffff', L.rtl ? 'rtl' : 'ltr', 'mp'))) };
 }
 
 // Reuse the document layout primitives for student-supplied files.

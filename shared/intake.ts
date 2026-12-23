@@ -34,6 +34,7 @@ export const intake = z.object({
   design: z.enum(["modern", "academic", "bold", "clinical"]),
   notesOn: z.boolean(),
   webImages: z.boolean().optional(),
+  quality: z.enum(["premium", "fast"]).optional(),
 });
 export type Brief = z.infer<typeof intake>;
 export function revise(b: Brief, message: string) {
@@ -161,6 +162,8 @@ export function begin(
     output: deck ? "pptx" : "pdf",
     design: "modern",
     notesOn: true,
+    webImages: deck ? true : undefined,
+    quality: deck ? "premium" : undefined,
   };
   const parsed = revise(base, content.slice(0, 4000));
   const b = revise(
@@ -183,7 +186,7 @@ export function begin(
             .map((h) => h.trim())
             .filter((h) => h && h.length <= 200) || [],
         ),
-      ].slice(0, 14),
+      ].slice(0, 36),
     },
     request,
   );
@@ -192,23 +195,23 @@ export function begin(
 }
 export function issue(b: Brief) {
   if (
-    b.headings.length > 14 ||
+    b.headings.length > 36 ||
     b.headings.some((h) => !h.trim() || h.length > 200) ||
     new Set(b.headings).size !== b.headings.length
   )
-    return "اكتب حتى 14 عنوانًا مختلفًا بدون سطور فارغة.";
+    return "اكتب حتى 36 عنوانًا مختلفًا بدون سطور فارغة.";
   if (b.title.trim().length < 2 || b.title.length > 400)
     return "اكتب عنوانًا من حرفين إلى 400 حرف.";
   if (
     !Number.isInteger(b.n) ||
     b.n < (b.kind === "deck" ? 4 : 1) ||
-    b.n > (b.kind === "deck" ? 50 : 40)
+    b.n > (b.kind === "deck" ? 80 : 100)
   )
     return b.kind === "deck"
-      ? "اختار من 4 إلى 50 شريحة."
-      : "اختار من 1 إلى 40 صفحة.";
-  if (!Number.isInteger(b.refs) || b.refs < 0 || b.refs > 40)
-    return "عدد المراجع من 0 إلى 40.";
+      ? "اختار من 4 إلى 80 شريحة."
+      : "اختار من 1 إلى 100 صفحة.";
+  if (!Number.isInteger(b.refs) || b.refs < 0 || b.refs > 60)
+    return "عدد المراجع من 0 إلى 60.";
   if (
     b.notes.length + b.content.length + 1 >
     (b.kind === "deck" ? 60000 : 30000)

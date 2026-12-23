@@ -51,9 +51,9 @@ it('plans layouts and fills structured slide content with the cheap writer', asy
   expect(r.slides[1].items.length).toBeGreaterThan(1);
 });
 
-it('premium marks only some slides for bespoke design and keeps them safe', async () => {
+it('premium keeps all planned slides native-editable (no auto Sonnet) while /deck/design stays safe on demand', async () => {
   const plan: any = await (await call('deck/plan', { topic: 'ACL', content: '', slides: 8, language: 'English', style: 'modern', imagery: 'mixed', notes: true, audience: 'students', premium: true, sources: [] })).json();
-  expect(plan.slides.some((s: any) => s.custom)).toBe(true);
+  expect(plan.slides.every((s: any) => s.custom === false)).toBe(true);
   const theme = { bg: '#000000', surface: '#111111', text: '#ffffff', muted: '#aaaaaa', accent: '#00aaaa', accent2: '#8800ff', headingFont: 'Montserrat', bodyFont: 'Inter' };
   const r: any = await (await call('deck/design', { options: { topic: 'ACL', slides: 8, language: 'English', style: 'modern', imagery: 'mixed', notes: true, audience: 'students' }, title: plan.title, theme, total: 8, start: 3, slides: [{ ...plan.slides[3], kind: 'concept' }] })).json();
   expect(r.slides[0].html).toContain('s4');

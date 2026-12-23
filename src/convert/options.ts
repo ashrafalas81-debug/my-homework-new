@@ -3,12 +3,15 @@ import type { Conversion } from '../routes';
 export const conversionLimits = {
   premium: { bytes: 50 * 1024 * 1024, characters: 800_000, words: 100_000, pages: 200, slides: 200 },
   pdf: { bytes: 60 * 1024 * 1024, maxPages: 500, batch: 100 },
+  images: { bytes: 60 * 1024 * 1024, maxFiles: 50 },
 } as const;
 
 export const palettes = {
-  university: { label: 'جامعي', accent: '#324e91', tint: '#edf2ff' },
-  clinical: { label: 'طبي', accent: '#136b69', tint: '#e7f5f1' },
-  simple: { label: 'بسيط', accent: '#544263', tint: '#f2edf7' },
+  white: { label: 'أبيض صافي', accent: '#0E7C86', accent2: '#2563EB', tint: '#F1F5F9', bg: '#FFFFFF', text: '#0F172A', muted: '#475569' },
+  university: { label: 'جامعي', accent: '#324E91', accent2: '#0EA5A4', tint: '#EDF2FF', bg: '#F8FAFC', text: '#0F172A', muted: '#475569' },
+  clinical: { label: 'طبي', accent: '#136B69', accent2: '#3AAFA9', tint: '#E7F5F1', bg: '#F7FAFC', text: '#0F2233', muted: '#5B6B7C' },
+  simple: { label: 'بسيط', accent: '#544263', accent2: '#8B5CF6', tint: '#F2EDF7', bg: '#FFFFFF', text: '#1E1B24', muted: '#645B70' },
+  navy: { label: 'كحلي غامق', accent: '#7FE3CA', accent2: '#60A5FA', tint: '#1C3557', bg: '#102540', text: '#FFFFFF', muted: '#B7CBDD' },
 } as const;
 export type Palette = keyof typeof palettes;
 

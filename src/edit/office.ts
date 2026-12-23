@@ -183,3 +183,71 @@ export async function openOffice(file: File, format: Format, signal: AbortSignal
     },
   };
 }
+
+/**
+ * Zero-cost, layout-preserving global find-and-replace across DOCX (body + headers/footers),
+ * PPTX (all slides), or TXT/MD. Edits text XML runs in place without touching design, images, or tables.
+ */
+export async function replaceAllInOffice(
+  file: File,
+  format: Format,
+  find: string,
+  replaceWith: string,
+  signal: AbortSignal
+): Promise<{ blob: Blob; count: number }> {
+  const needle = find;
+  if (!needle) throw new Error('اكتب النص القديم اللي عايز تستبدله.');
+  if (format === 'pdf') throw new Error('الاستبدال الفوري متاح لملفات Word وPowerPoint وTXT/MD.');
+  if (format === 'txt' || format === 'md') {
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    const parts = source.split(needle);
+    const count = parts.length - 1;
+    if (!count) throw new Error(`ملقيناش «${needle}» في الملف.`);
+    return { blob: new Blob([parts.join(replaceWith)], { type: file.type || 'text/plain;charset=utf-8' }), count };
+  }
+  const data = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(data);
+  const isWord = format === 'docx';
+  const ns = isWord ? word : drawing;
+  const targetPaths = isWord
+    ? Object.keys(zip.files).filter(k => /^word\/(document|header\d*|footer\d*)\.xml$/i.test(k))
+    : await slidePaths(zip);
+  let count = 0;
+  for (const path of targetPaths) {
+    signal.throwIfAborted();
+    const doc = await xml(zip, path);
+    let dirty = false;
+    const paras = elements(doc, ns, 'p').filter(p => elements(p, ns, 't').length && !elements(p, ns, 'p').length);
+    for (const p of paras) {
+      const nodes = elements(p, ns, 't');
+      let texts = nodes.map(n => n.textContent || '');
+      let joined = texts.join('');
+      if (!joined.includes(needle)) continue;
+      // Replace every occurrence inside this paragraph while preserving per-run formatting
+      let idx = joined.indexOf(needle);
+      while (idx >= 0) {
+        const end = idx + needle.length;
+        let offset = 0;
+        texts = texts.map(part => {
+          const left = offset;
+          offset += part.length;
+          if (offset <= idx || left >= end) return part;
+          return (left <= idx ? part.slice(0, idx - left) + replaceWith : '') + part.slice(Math.max(0, end - left));
+        });
+        count++;
+        dirty = true;
+        joined = texts.join('');
+        idx = joined.indexOf(needle, idx + replaceWith.length);
+      }
+      nodes.forEach((node, i) => {
+        if (node.textContent === texts[i]) return;
+        node.textContent = texts[i];
+        if (isWord) node.setAttributeNS(xmlSpace, 'xml:space', 'preserve');
+      });
+    }
+    if (dirty) zip.file(path, new XMLSerializer().serializeToString(doc));
+  }
+  if (!count) throw new Error(`ملقيناش «${needle}» في الملف.`);
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: file.type });
+  return { blob, count };
+}

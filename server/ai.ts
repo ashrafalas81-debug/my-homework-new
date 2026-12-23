@@ -506,7 +506,11 @@ export class Provider implements AIProvider {
             max_completion_tokens: this.name === 'groq' ? tokens : undefined,
             max_tokens: this.name === 'openrouter' ? tokens : undefined,
             reasoning_effort: isReasoningModel ? this.effort : undefined,
-            reasoning: this.name === 'openrouter' && this.supportsReasoning && !relaxed ? (this.concise ? { enabled: false } : { effort: this.effort, exclude: true }) : undefined,
+            reasoning: this.name === 'openrouter' && this.supportsReasoning && !relaxed
+              ? (this.concise
+                  ? (/^google\//.test(this.model) ? { effort: 'minimal', exclude: true } : { enabled: false })
+                  : { effort: this.effort, exclude: true })
+              : undefined,
             response_format: relaxed && format?.type === 'json_schema' ? { type: 'json_object' } : format,
             ...(this.name === 'openrouter'
               ? {
@@ -569,7 +573,7 @@ export class Provider implements AIProvider {
           502
         );
       }
-      if (r.status === 404 && /no endpoints|no providers/i.test(errBody) && this.name === 'openrouter' && !relaxed) {
+      if ((r.status === 400 || (r.status === 404 && /no endpoints|no providers/i.test(errBody))) && this.name === 'openrouter' && !relaxed) {
         const schemaHint = format?.type === 'json_schema' ? '\nReturn JSON matching this schema: ' + JSON.stringify(format.json_schema.schema) : '';
         return this.send(system + schemaHint, user, tokens, format, signal, true);
       }

@@ -28,12 +28,14 @@ async function importBlocks(file:File|undefined,text:string){
   if((body.textContent||'').length>800000)throw Error('محتوى الملف أطول من ٨٠٠ ألف حرف.');
   const pictures=Array.from(body.querySelectorAll('img'));
   for(const img of pictures){
-    if(!/^data:image\/(png|jpeg|gif|webp);base64,/i.test(img.src))throw Error('نوع صورة غير مدعوم. استخدم حفظ شكل Word الأصلي.');
-    const decoded=new Image();decoded.src=img.src;await decoded.decode();
-    const scale=Math.min(1,1380/decoded.naturalWidth,900/decoded.naturalHeight);
-    const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(decoded.naturalWidth*scale));canvas.height=Math.max(1,Math.round(decoded.naturalHeight*scale));
-    const ctx=canvas.getContext('2d')!;ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(decoded,0,0,canvas.width,canvas.height);
-    img.src=canvas.toDataURL('image/jpeg',0.91);img.width=Math.min(610,canvas.width,Math.round(360*canvas.width/canvas.height));img.height=Math.max(1,Math.round(img.width*canvas.height/canvas.width));canvas.width=canvas.height=0;
+    if(!/^data:image\/(png|jpeg|gif|webp);base64,/i.test(img.src)){ img.remove(); continue; }
+    try{
+      const decoded=new Image();decoded.src=img.src;await decoded.decode();
+      const scale=Math.min(1,1380/decoded.naturalWidth,900/decoded.naturalHeight);
+      const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(decoded.naturalWidth*scale));canvas.height=Math.max(1,Math.round(decoded.naturalHeight*scale));
+      const ctx=canvas.getContext('2d')!;ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(decoded,0,0,canvas.width,canvas.height);
+      img.src=canvas.toDataURL('image/jpeg',0.91);img.width=Math.min(610,canvas.width,Math.round(360*canvas.width/canvas.height));img.height=Math.max(1,Math.round(img.width*canvas.height/canvas.width));canvas.width=canvas.height=0;
+    }catch{ img.remove(); }
   }
   function inline(node:Node):string{
     if(node.nodeType===3)return esc(node.textContent||'');
@@ -47,9 +49,21 @@ async function importBlocks(file:File|undefined,text:string){
   for(const el of Array.from(body.children)){
     if(/^H[1-6]$/.test(el.tagName)&&!el.querySelector('img')){heading(el.textContent||'');continue;}
     if(el instanceof HTMLTableElement){
-      for(const row of Array.from(el.rows)){
-        const cells=Array.from(row.cells,c=>'<td colspan="'+c.colSpan+'">'+inline(c)+'</td>');
-        blocks.push(tag('<table style="table-layout:fixed"><tbody><tr>'+cells.join('')+'</tr></tbody></table>'));
+      // Keep Word tables unified with styled <thead> header and clean chunks for very long tables.
+      const rows = Array.from(el.rows);
+      if (rows.length) {
+        const makeRow = (row: HTMLTableRowElement, isHead: boolean) =>
+          '<tr>' + Array.from(row.cells, c => `<${isHead ? 'th' : 'td'} colspan="${c.colSpan}">${inline(c)}</${isHead ? 'th' : 'td'}>`).join('') + '</tr>';
+        const headHtml = `<thead>${makeRow(rows[0], true)}</thead>`;
+        const bodyRows = rows.slice(1);
+        if (!bodyRows.length) {
+          blocks.push(tag(`<figure><table style="table-layout:fixed">${headHtml}</table></figure>`));
+        } else {
+          for (let start = 0; start < bodyRows.length; start += 8) {
+            const slice = bodyRows.slice(start, start + 8).map(r => makeRow(r, false)).join('');
+            blocks.push(tag(`<figure><table style="table-layout:fixed">${start === 0 ? headHtml : ''}<tbody>${slice}</tbody></table></figure>`));
+          }
+        }
       }
     }else if(el.matches('ol,ul')){
       Array.from(el.children).forEach((li,i)=>blocks.push(tag('<p>'+ (el.tagName==='OL'?(i+1)+'. ':'• ')+inline(li)+'</p>')));
@@ -75,7 +89,7 @@ export async function premium(file:File|undefined,text:string,title:string,theme
     const layout=paginateBlocks(blocks,host);const total=layout.pages.length+1;
     if(total>(emitPart?500:200))throw Error('عدد الصفحات أكبر من الحد المتاح. قسّم ملف Word عند عناوين الفصول.');
     const project={kind:'research',title,cover:{student}} as Parameters<typeof coverPage>[0];
-    const pages=[coverPage(project,t,rtl,null).replace(rtl?'بحث أكاديمي':'Academic Research Paper',rtl?'مستند دراسي':'Study document'),...layout.pages.map((page,i)=>pageFrame(page,title,'My Homework',i+2,total,t,DEFAULT_FORMAT,student))];
+    const pages=[coverPage(project,t,rtl,null).replace(rtl?'بحث أكاديمي':'Academic Research Paper',rtl?'مستند دراسي':'Study document'),...layout.pages.map((page,i)=>pageFrame(page,title,rtl?'مستند دراسي':'Study Document',i+2,total,t,DEFAULT_FORMAT,student))];
     let pdf=new jsPDF({unit:'mm',format:'a4',compress:true});pdf.setProperties({title});
     for(let i=0;i<pages.length;i++){
       signal?.throwIfAborted();

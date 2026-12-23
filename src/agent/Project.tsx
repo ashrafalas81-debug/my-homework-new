@@ -19,6 +19,7 @@ export function applyBrief(p: V6Project, b: Brief) {
   const notes = [b.notes, b.content].filter(Boolean).join("\n");
   p.delivery = b.output;
   if (b.kind === "deck") {
+    const fast = b.quality === "fast";
     p.dk = {
       topic: b.title,
       content: notes,
@@ -29,9 +30,9 @@ export function applyBrief(p: V6Project, b: Brief) {
       notes: b.notesOn,
       audience: "University students",
       withSources: b.refs > 0,
-      premium: false,
-      hybrid: true,
-      webImages: !!b.webImages,
+      premium: !fast,
+      hybrid: fast,
+      webImages: b.webImages ?? true,
     };
     p.coverInfo = {
       presenter: student,
@@ -232,13 +233,20 @@ export function Setup({
           {deck ? (
             <>
               <button
+                type="button"
+                aria-pressed={b.quality !== "fast"}
+                onClick={() => patch({ quality: b.quality === "fast" ? "premium" : "fast" })}
+              >
+                جودة التصميم · {b.quality === "fast" ? "سريع" : "بريميوم (رسومات مخصصة + أيقونات)"}
+              </button>
+              <button
                 aria-pressed={b.notesOn}
                 onClick={() => patch({ notesOn: !b.notesOn })}
               >
                 ملاحظات المتحدث · {b.notesOn ? "مفعلة" : "متوقفة"}
               </button>
-              <label><input type="checkbox" checked={!!b.webImages} onChange={e=>patch({webImages:e.target.checked})}/> صور إضافية من Wikimedia</label>
-              <small>الصور المدمجة تلقائية. تفعيل البحث يرسل كلمات من عناوين الشرائح لمكتبة الصور.</small>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}><input type="checkbox" style={{ width: "auto", margin: 0 }} checked={b.webImages !== false} onChange={e=>patch({webImages:e.target.checked})}/> <span>صور حقيقية تلقائية (Wikimedia + Openverse)</span></label>
+              <small>الصور المدمجة والمرخصة بتتضاف تلقائيًا للشرائح المناسبة مع ذكر المصدر.</small>
               <button onClick={() => patch({ refs: b.refs ? 0 : 8 })}>
                 البحث عن مصادر علمية · {b.refs ? "مفعّل" : "متوقف"}
               </button>
@@ -365,9 +373,10 @@ export function Delivery({
   const [status, report] = useState(""),
     [busy, setBusy] = useState(false);
   const slides = p.kind === "deck";
-  const formats = slides ? ["pptx", "deck_pdf"] : ["word", "premium_pdf"];
-  const items =
-    p.delivery === "both" ? formats : [formats[p.delivery === "pdf" ? 1 : 0]];
+  const formats = slides ? ["editable", "deck_pdf"] : ["word", "premium_pdf", "print_pdf"];
+  const items = slides
+    ? (p.delivery === "both" ? ["editable", "pptx", "deck_pdf"] : p.delivery === "pdf" ? ["deck_pdf", "editable"] : ["editable", "pptx"])
+    : (p.delivery === "both" ? ["word", "premium_pdf", "print_pdf"] : p.delivery === "pdf" ? ["premium_pdf", "print_pdf"] : ["word"]);
   const parts = slides
     ? p.slides?.map((s) => s.plan.title + " " + s.plan.content)
     : p.sections?.map((s) => s?.paragraphs.map((x) => x.text).join(" ") || "");
@@ -416,7 +425,7 @@ export function Delivery({
           </details>
           {slides&&<button disabled={busy} onClick={()=>review("راجع الشرائح")}>راجع الشرائح</button>}
           {slides && p.slides?.some(s=>!s.custom && s.data && s.data.items.map(x=>x.text).join(" ").split(/\s+/).length>65) && <button disabled={busy} onClick={()=>review("اختصر الشرائح الكثيفة")}>اختصر الشرائح الكثيفة</button>}
-          {(slides?[...items,"editable"]:items).map((k) => (
+          {items.map((k) => (
             <button
               key={k}
               className="ag-primary"

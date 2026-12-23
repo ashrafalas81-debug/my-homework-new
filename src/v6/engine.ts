@@ -14,6 +14,7 @@ import { embedCuratedImage } from './curatedVisuals';
 import { DEFAULT_STYLE, effectiveTheme, FONT_PAIRS, normalize, PALETTES, renderTemplate } from './templates';
 import { DEFAULT_DOC_STYLE, DEFAULT_FORMAT } from './docDesign';
 import { filesFor } from './exportFile';
+import { HOMEWORK_LIMITS } from '../../shared/v6Limits';
 import type { DeckTheme, Figure, Msg, SlideState, V6Project } from './types';
 
 export type Ctx = {
@@ -46,7 +47,7 @@ export async function pool<T>(items: T[], n: number, fn: (item: T, i: number) =>
   return errors;
 }
 
-const HARD_STOP = ['PAID_DISABLED', 'QUOTA_UNAVAILABLE', 'QUOTA_REACHED', 'NO_SOURCES', 'VISION_UNAVAILABLE', 'AUTH_REQUIRED'];
+const HARD_STOP = ['PAID_DISABLED', 'QUOTA_UNAVAILABLE', 'QUOTA_REACHED', 'NO_SOURCES', 'VISION_UNAVAILABLE', 'AUTH_REQUIRED', 'OUTPUT_LIMIT'];
 
 /** Retries a step the student should never have to retry by hand: three tries, widening gaps. */
 async function retry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
@@ -82,7 +83,13 @@ export function distribute(sources: Source[], sections: number, per = 8) {
   });
 }
 
-const slim = (s: Source) => ({ id: s.id, title: s.title, year: s.year, abstract: s.abstract.slice(0, 1400) });
+const slim = (s: Source) => ({
+  id: s.id,
+  title: s.title,
+  year: s.year,
+  abstract: s.abstract.slice(0, 1400),
+  ...(s.fullText ? { fullText: s.fullText.slice(0, 2200) } : {}),
+});
 
 async function writeSection(ctx: Ctx, i: number, given: Source[], instruction?: string, edit?: { editRequest: string; editMaterials: { name: string; text: string }[] }) {
   const p = ctx.get();
@@ -141,20 +148,21 @@ async function completeResearch(ctx: Ctx) {
   let sources = p.sources;
   if (o.sourceMode !== 'none' && !sources.length) {
     ctx.progress(o.sourceMode === 'scientific' ? 'بدوّر في PubMed و Europe PMC على مراجع حقيقية…' : 'بدوّر في قواعد البيانات الأكاديمية على مراجع حقيقية…');
-    const want = Math.min(40, Math.max(o.minRefs + 6, 12));
-    const r = await retry(() => post('sources', { queries: (p.queries?.length ? p.queries : [o.topic.slice(0, 200)]).slice(0, 5), mode: o.sourceMode, recentYears: o.recentYears, want }, ctx.signal));
+    const want = Math.min(60, Math.max(o.minRefs + 8, Math.ceil(o.pages * 0.8), 14));
+    const r = await retry(() => post('sources', { queries: (p.queries?.length ? p.queries : [o.topic.slice(0, 200)]).slice(0, 10), mode: o.sourceMode, recentYears: o.recentYears, want }, ctx.signal));
     sources = r.sources;
+    const fullCount = sources.filter(s => !!s.fullText).length;
     ctx.update(p => { p.sources = sources; });
     const short = sources.length < o.minRefs;
-    ctx.say(`لقيت **${sources.length} مرجع حقيقي** من ${r.via}، كلهم ليهم ملخص منشور واتأكدت إنهم موجودين فعلًا.${short ? ` ده أقل من الـ ${o.minRefs} اللي طلبتهم، فهكمّل بالموجود ومش هألّف أي مرجع.` : ''}`, short ? 'error' : 'progress');
+    ctx.say(`لقيت **${sources.length} مرجع حقيقي** من ${r.via}${fullCount ? ` (منهم **${fullCount}** بالنص الكامل Open Access لنتائج أدق)` : ''}، كلهم ليهم ملخص منشور واتأكدت إنهم موجودين فعلًا.${short ? ` ده أقل من الـ ${o.minRefs} اللي طلبتهم، فهكمّل بالموجود ومش هألّف أي مرجع.` : ''}`, short ? 'error' : 'progress');
   }
 
   const per = distribute(sources, outline.length, Math.max(6, Math.ceil((o.minRefs * 2) / outline.length) + 3));
   const missing = p.sections!.flatMap((section, i) => section ? [] : [i]);
   let done = outline.length - missing.length;
   ctx.progress(`بكتب الأجزاء مع بعض… ${done}/${outline.length}`);
-  // Three at a time keeps the provider happy; each section already retries itself.
-  const errors = await pool(missing, 3, async i => {
+  // Six at a time cuts multi-section research writing time in half; each section retries itself.
+  const errors = await pool(missing, 6, async i => {
     await writeSection(ctx, i, per[i]);
     ctx.progress(`بكتب الأجزاء مع بعض… ${++done}/${outline.length}`);
   });
@@ -184,7 +192,7 @@ function finishResearch(ctx: Ctx, failed: number) {
   const missing = p.sections!.length - written.length;
   ctx.update(q => { q.status = failed ? 'error' : 'ready'; q.progress = ''; q.lastError = failed ? `فيه ${missing} أجزاء ما اكتملتش` : ''; });
   if (failed) ctx.say(`اتكتب ${written.length} من ${p.sections!.length} أجزاء. الأجزاء المكتوبة محفوظة. اكتب «كمّل» عشان تعيد محاولة الأجزاء الناقصة.`, 'error', ['resume']);
-  else ctx.say(`${review.length ? 'مسودة البحث جاهزة للمراجعة' : 'البحث جاهز ✅'}\n- **${words.toLocaleString('en')} كلمة** في ${written.length} أجزاء\n- **${cited.length} مرجع** مستخدم فعلًا جوه الكلام${p.ro!.sourceMode !== 'none' ? ` (${p.ro!.citationStyle})` : ''}${review.length ? '\n\n' + review.join('\n') : ''}\n\nتقدر تنزّله PDF أو Word، أو قولّي أعدّل إيه. مثال: "الجزء التالت ناشف زوّد أمثلة" أو "ضيف جزء عن العلاج الطبيعي".`, 'success', ['premium_pdf', 'word']);
+  else ctx.say(`${review.length ? 'مسودة البحث جاهزة للمراجعة' : 'البحث جاهز ✅'}\n- **${words.toLocaleString('en')} كلمة** في ${written.length} أجزاء\n- **${cited.length} مرجع** مستخدم فعلًا جوه الكلام${p.ro!.sourceMode !== 'none' ? ` (${p.ro!.citationStyle})` : ''}${review.length ? '\n\n' + review.join('\n') : ''}\n\nتقدر تنزّله PDF أو Word، أو قولّي أعدّل إيه. مثال: "الجزء التالت ناشف زوّد أمثلة" أو "ضيف جزء عن العلاج الطبيعي".`, 'success', ['premium_pdf', 'print_pdf', 'word']);
 }
 
 export async function resumeResearch(ctx: Ctx) {
@@ -199,7 +207,7 @@ export function referenceList(p: V6Project) {
 
 /* ───────────────────────── Presentation ───────────────────────── */
 
-const STYLE_PALETTE: Record<string, string> = { clinical: 'clinical', modern: 'deep-blue', academic: 'ivory', bold: 'bold' };
+const STYLE_PALETTE: Record<string, string> = { white: 'pure-white', clinical: 'clinical', modern: 'deep-blue', academic: 'ivory', emerald: 'emerald-dark', slate: 'slate-pro', bold: 'bold' };
 
 export function baseTheme(p: V6Project): DeckTheme {
   const pal = PALETTES.find(x => x.id === STYLE_PALETTE[p.dk?.style || 'clinical'])!.theme;
@@ -210,13 +218,12 @@ export function baseTheme(p: V6Project): DeckTheme {
 export const themeOf = (p: V6Project) => effectiveTheme(p.theme || baseTheme(p), p.style || DEFAULT_STYLE);
 const refsText = (p: V6Project) => p.sources.slice(0, 20).map(s => `${s.id} = ${(s.authors[0] || '').split(' ')[0]} ${s.year || ''}`).join('\n');
 
-/** Draws a template slide (free, instant) and inserts real images. */
+/** Draws a template slide and embeds curated or pre-fetched licensed images (no competing network fetch). */
 async function drawSlide(p: V6Project, i: number) {
   const s = p.slides![i];
-  if (!s.data || s.custom) return s.html;
+  if (!s.data || s.custom) return { html: s.html, data: s.data, visualReview: s.visualReview };
   const need = visualPlan(s.plan);
   const data = { ...s.data };
-  data.imageQuery = '';
   const chosen = s.plan.imageIndex === undefined ? undefined : p.dk?.images?.[s.plan.imageIndex];
   if (!data.userImage && !data.hideImage && chosen?.src.startsWith('/')) {
     data.userImage = await embedCuratedImage(chosen.src).catch(() => '');
@@ -224,19 +231,26 @@ async function drawSlide(p: V6Project, i: number) {
   }
   let review: SlideState['visualReview'] = data.userImage ? 'student' : need.required || s.plan.art ? 'needs-image' : 'not-required';
   const asset = s.plan.art;
-  if (asset && !chosen && !data.userImage && !data.hideImage && data.items.length >= 2 && (data.items.length <= 4 || (data.items.length===5 && data.items.every(x=>x.text.length<=72 && x.title.length<=28))) &&
-      ['cards','checklist','steps','image_points','image_full','agenda'].includes(data.layout)) {
-    const src = asset.src.startsWith('/medical-visuals/') ? await embedCuratedImage(asset.src).catch(()=>'') : asset.src;
-    if (/^data:image\/(png|jpeg|webp);base64,/.test(src)) {
-      data.userImage=src; data.imageCredit=asset.credit;
-      data.layout='image_points'; review='verified';
+  if (asset && !chosen && !data.userImage && !data.hideImage && (
+      ['cover', 'image_full'].includes(data.layout) ||
+      (data.items.length >= 2 && (data.items.length <= 4 || (data.items.length === 5 && data.items.every(x => x.text.length <= 72 && x.title.length <= 28))) &&
+        ['cards', 'checklist', 'steps', 'image_points', 'agenda'].includes(data.layout))
+    )) {
+    const src = asset.src.startsWith('/medical-visuals/') ? await embedCuratedImage(asset.src).catch(() => '') : asset.src;
+    if (/^data:image\/(png|jpeg|webp|gif);base64,/.test(src)) {
+      data.userImage = src;
+      data.imageCredit = asset.credit;
+      if (data.layout !== 'cover' && data.layout !== 'image_full') data.layout = 'image_points';
+      review = 'verified';
     }
   }
+  // Always clear imageQuery when no image is embedded so covers never show an empty placeholder box.
+  if (!data.userImage) data.imageQuery = '';
   if (!data.userImage && ['image_points', 'image_full'].includes(data.layout)) {
     data.layout = data.items.length >= 2 ? 'cards' : 'section';
   }
-  s.visualReview = review;
-  return fillImages(renderTemplate(data, i + 1, p.slides!.length, p.style || DEFAULT_STYLE, p.dk?.language === 'Arabic', p.coverInfo || { presenter: '', institution: '', date: '' }, p.title), false);
+  const html = await fillImages(renderTemplate(data, i + 1, p.slides!.length, p.style || DEFAULT_STYLE, p.dk?.language === 'Arabic', p.coverInfo || { presenter: '', institution: '', date: '' }, p.title), false);
+  return { html, data, visualReview: review };
 }
 
 /** Re-renders every template slide after a style, cover, order or text change. No AI call. */
@@ -244,8 +258,15 @@ export async function redraw(ctx: Ctx, only?: number[]) {
   const p = ctx.get();
   if (!p.slides) return;
   const idx = only || p.slides!.map((_, i) => i);
-  const htmls = await Promise.all(idx.map(i => drawSlide(p, i)));
-  ctx.update(q => idx.forEach((i, k) => { if (q.slides![i] && !q.slides![i].custom && q.slides![i].data) q.slides![i].html = htmls[k]; }));
+  const rendered = await Promise.all(idx.map(i => drawSlide(p, i)));
+  ctx.update(q => idx.forEach((i, k) => {
+    const slide = q.slides![i];
+    if (slide && !slide.custom && slide.data) {
+      slide.html = rendered[k].html;
+      slide.data = rendered[k].data;
+      slide.visualReview = rendered[k].visualReview;
+    }
+  }));
 }
 
 async function fillBatch(ctx: Ctx, idx: number[], instruction?: string, freeOnly = false) {
@@ -287,9 +308,9 @@ async function fillBatch(ctx: Ctx, idx: number[], instruction?: string, freeOnly
     });
     const next = { ...current, slides: [...current.slides!] };
     idx.forEach((i, k) => { next.slides[i] = slides[k]; });
-    const html = await Promise.all(idx.map(i => drawSlide(next, i)));
+    const rendered = await Promise.all(idx.map(i => drawSlide(next, i)));
     ctx.signal.throwIfAborted();
-    ctx.update(q => idx.forEach((i, k) => { q.slides![i] = { ...slides[k], html: html[k] }; }));
+    ctx.update(q => idx.forEach((i, k) => { q.slides![i] = { ...slides[k], html: rendered[k].html, data: rendered[k].data, visualReview: rendered[k].visualReview }; }));
   } catch (e) {
     ctx.update(q => idx.forEach(i => { q.slides![i].status = q.slides![i].html ? 'done' : 'error'; q.slides![i].error = (e as Error).message; }));
     throw e;
@@ -334,23 +355,58 @@ async function produce(ctx: Ctx, idx: number[], label: string, freeOnly = false)
   ];
   let done = 0;
   ctx.progress(`${label} 0/${idx.length}`);
-  return pool(jobs, 4, async job => { await job(); done = ctx.get().slides!.filter((s, i) => idx.includes(i) && s.status === 'done').length; ctx.progress(`${label} ${done}/${idx.length}`); });
+  return pool(jobs, 8, async job => { await job(); done = ctx.get().slides!.filter((s, i) => idx.includes(i) && s.status === 'done').length; ctx.progress(`${label} ${done}/${idx.length}`); });
 }
 
-async function onlineArt(slides:SlideState['plan'][], signal:AbortSignal){
-  const jobs=slides.map((s,i)=>({s,i,q:publicQuery(s.title)}))
-    .filter(({s,q})=>q&&!s.art&&s.imageIndex===undefined&&!s.custom&&['cards','steps','image_points','checklist'].includes(s.layout))
-    .sort((a,b)=>Number(visualPlan(b.s).required)-Number(visualPlan(a.s).required)).slice(0,8);
-  const found:{i:number;art:{src:string;credit:string}}[]=[];
-  const seen=new Set<string>();
-  const stop=AbortSignal.any([signal,AbortSignal.timeout(10000)]);
-  await pool(jobs,2,async({i,q})=>{
-    if(stop.aborted)return;
-    const {image}=await api('images',{query:q,exclude:[...seen]},stop);
-    if(!image||seen.has(image.title)||!matchesTitle(q,image.title)||image.data.length>900000||
-       !/^data:image\/(png|jpeg);base64,/.test(image.data))return;
-    seen.add(image.title);
-    found.push({i,art:{src:image.data,credit:image.attribution}});
+function imageKeywords(title: string, fallback = '') {
+  const stop = new Set(['the','and','for','with','from','into','that','this','are','how','what','why','when','your','over','under','overview','introduction','summary','review','clinical','evidence','based','practice','strategies','approach','management','principles','essentials','foundations','key','role','impact','part','phase','stage','stages','slide','section','guide','outline','goals','objectives','defining','problem','burden','relevance','about','using']);
+  const pick = (s: string) => s
+    .replace(/[^\p{L}\s-]/gu, ' ')
+    .split(/\s+/)
+    .map(w => w.trim())
+    .filter(w => w.length >= 3 && /^[a-zA-Z-]+$/.test(w) && !stop.has(w.toLowerCase()))
+    .slice(0, 3)
+    .join(' ');
+  return pick(title) || pick(fallback) || publicQuery(title) || '';
+}
+
+async function onlineArt(slides: SlideState['plan'][], signal: AbortSignal) {
+  const limit = Math.min(28, Math.max(10, Math.ceil(slides.length * 0.4)));
+  const jobs = slides
+    .map((s, i) => ({ s, i, q: s.imageQuery?.trim() || imageKeywords(s.title, s.keyMessage) }))
+    .filter(({ s, q }) => q && !s.art && s.imageIndex === undefined && !s.custom && !['table', 'chart', 'stat', 'stats', 'quote', 'closing', 'agenda', 'section'].includes(s.layout))
+    .map(job => ({
+      ...job,
+      prio: (['cover', 'image_points', 'image_full'].includes(job.s.layout) ? 5 : 0) +
+        (job.s.imageQuery?.trim() ? 3 : 0) +
+        (visualPlan(job.s).required ? 3 : 0) +
+        (/anatomy|joint|cartilage|ligament|muscle|tendon|bone|nerve|synovi|radiograph|x-?ray|mri|ultrasound|patella|menisc|femur|tibia|knee|shoulder|spine|brain|heart|lung/i.test(job.s.title + ' ' + job.q) ? 2 : 0),
+    }))
+    .sort((a, b) => b.prio - a.prio)
+    .slice(0, limit);
+  const found: { i: number; art: { src: string; credit: string } }[] = [];
+  const seen = new Set<string>();
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+  await pool(jobs, 4, async ({ i, q }) => {
+    if (stop.aborted) return;
+    try {
+      const { image } = await api('images', { query: q, exclude: [...seen] }, stop);
+      if (image && !seen.has(image.title) && image.data.length <= 1_400_000 && /^data:image\/(png|jpeg|gif|webp);base64,/.test(image.data)) {
+        seen.add(image.title);
+        found.push({ i, art: { src: image.data, credit: image.attribution } });
+        return;
+      }
+    } catch { /* fallback to gallery search below */ }
+    if (stop.aborted) return;
+    try {
+      const { results } = await post('images/search', { query: q }, stop);
+      const pick = (results || []).find((item: any) => item?.full && !seen.has(item.title) && (matchesTitle(q, item.title) || /anatomy|diagram|joint|medical|x-?ray|mri|therapy|exercise|clinical/i.test(item.title)));
+      if (!pick) return;
+      const { data } = await post('images/fetch', { url: pick.full }, stop);
+      if (!data || data.length > 1_400_000 || !/^data:image\/(png|jpeg|webp);base64,/.test(data)) return;
+      seen.add(pick.title);
+      found.push({ i, art: { src: data, credit: pick.credit } });
+    } catch { /* leave slide without image if unavailable */ }
   });
   return found;
 }
@@ -369,23 +425,71 @@ export async function runDeck(ctx: Ctx, freeOnly = false) {
   }
   ctx.progress('بخطط قصة العرض واختار تصميم كل شريحة…');
   const plan = await post('deck/plan', { topic: dk.topic, content: dk.content, slides: dk.slides, language: dk.language, style: dk.style, imagery: dk.imagery, notes: dk.notes, audience: dk.audience, premium: dk.premium && !dk.hybrid, hybrid: dk.hybrid || undefined, freeOnly: freeOnly || undefined, sources: sources.slice(0, 30).map(slim) }, ctx.signal);
-  if (dk.hybrid && !freeOnly) {
+  // Run visual-plan in Premium mode too whenever the student attached photos so the agent auto-places them on matching slides.
+  if ((dk.images?.length || dk.hybrid) && !freeOnly) {
     try {
       const art = await post('deck/visual-plan', {
         slides: plan.slides.map((slide: SlideState['plan']) => slide.title.slice(0, 85)),
         images: (dk.images || []).map(image => image.title.slice(0, 90)),
       }, ctx.signal);
-      for (const { slide, layout } of art.designs) plan.slides[slide - 1].layout = layout;
+      for (const { slide, layout } of art.designs) if (!plan.slides[slide - 1].custom) plan.slides[slide - 1].layout = layout;
       for (const { slide, image } of art.images) {
         plan.slides[slide - 1].imageIndex = image;
         plan.slides[slide - 1].layout = 'image_points';
+        plan.slides[slide - 1].custom = false;
       }
       const used = new Set(art.images.map((item: { image: number }) => item.image));
+      const usedSlides = new Set(art.images.map((item: { slide: number }) => item.slide - 1));
+      // Deterministic best-match fallback: guarantee every student-chosen/uploaded image lands on its closest matching body slide.
+      const tokens = (s: string) => new Set(String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3));
+      for (let imgIdx = 0; imgIdx < (dk.images || []).length; imgIdx++) {
+        if (used.has(imgIdx)) continue;
+        const imgToks = tokens(dk.images![imgIdx].title);
+        let bestIdx = -1, bestScore = -1;
+        for (let si = 1; si < plan.slides.length - 1; si++) {
+          if (usedSlides.has(si)) continue;
+          const sl = plan.slides[si];
+          if (['section', 'agenda', 'quote', 'table', 'chart'].includes(sl.layout)) continue;
+          const slToks = tokens(`${sl.title} ${sl.keyMessage} ${sl.content}`);
+          let sc = 0;
+          for (const t of imgToks) if (slToks.has(t)) sc += 3;
+          if (['image_points', 'image_full'].includes(sl.layout)) sc += 2;
+          if (sc > bestScore) { bestScore = sc; bestIdx = si; }
+        }
+        if (bestIdx >= 0) {
+          plan.slides[bestIdx].imageIndex = imgIdx;
+          plan.slides[bestIdx].layout = 'image_points';
+          plan.slides[bestIdx].custom = false;
+          used.add(imgIdx);
+          usedSlides.add(bestIdx);
+        }
+      }
       const unused = (dk.images || []).filter((_, i) => !used.has(i));
       if (unused.length) ctx.say(`صور محتاجة توزيع يدوي: ${unused.map(image => image.title).join('، ')}`, 'progress');
     } catch {
       ctx.signal.throwIfAborted();
-      ctx.say('مراجعة التصميم ما اكتملتش داخل الميزانية. هكمّل بالقوالب الموجودة. الصور المختارة تقدر تضيفها يدويًا.', 'progress');
+      // Even if visual-plan fails, deterministically place student images onto best matching slides!
+      const usedSlides = new Set<number>();
+      const tokens = (s: string) => new Set(String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3));
+      for (let imgIdx = 0; imgIdx < (dk.images || []).length; imgIdx++) {
+        const imgToks = tokens(dk.images![imgIdx].title);
+        let bestIdx = -1, bestScore = -1;
+        for (let si = 1; si < plan.slides.length - 1; si++) {
+          if (usedSlides.has(si)) continue;
+          const sl = plan.slides[si];
+          if (['section', 'agenda', 'quote'].includes(sl.layout)) continue;
+          const slToks = tokens(`${sl.title} ${sl.keyMessage} ${sl.content}`);
+          let sc = 0;
+          for (const t of imgToks) if (slToks.has(t)) sc += 3;
+          if (sc > bestScore) { bestScore = sc; bestIdx = si; }
+        }
+        if (bestIdx >= 0) {
+          plan.slides[bestIdx].imageIndex = imgIdx;
+          plan.slides[bestIdx].layout = 'image_points';
+          plan.slides[bestIdx].custom = false;
+          usedSlides.add(bestIdx);
+        }
+      }
     }
   }
   const planned: SlideState['plan'][] = plan.slides;
@@ -397,9 +501,9 @@ export async function runDeck(ctx: Ctx, freeOnly = false) {
     p.theme = baseTheme(p); p.style = p.style || { ...DEFAULT_STYLE };
     p.slides = plan.slides.map((s: any) => ({ plan: s, html: '', notes: '', status: 'waiting' } as SlideState));
   });
-  const custom = plan.slides.filter((s: any) => s.custom).length;
-  ctx.say(`خطة العرض جاهزة: **${plan.slides.length} شريحة**${custom ? `، منهم ${custom} برسومات مخصصة (Premium)` : ''}. ببدأ أكتب وأصمم…`, 'progress');
-  const additions = dk.webImages ? onlineArt(planned,ctx.signal) : Promise.resolve([]);
+  const custom = 0;
+  ctx.say(`خطة العرض جاهزة: **${plan.slides.length} شريحة** بتصاميم أصلية قابلة للتعديل + صور طبية مرخّصة. ببدأ أكتب وأصمم…`, 'progress');
+  const additions = dk.webImages !== false && dk.imagery !== 'diagrams' ? onlineArt(planned, ctx.signal) : Promise.resolve([]);
   const errors = await produce(ctx, plan.slides.map((_: unknown, i: number) => i), 'بصمم الشرايح…', freeOnly);
   const extra = await additions;
   ctx.signal.throwIfAborted();
@@ -417,7 +521,7 @@ function finishDeck(ctx: Ctx, failed: number) {
   ctx.update(q => { q.status = failed || missing ? 'error' : 'ready'; q.progress = ''; q.lastError = missing ? `فيه ${missing} شرائح ما اكتملتش` : failed ? 'فيه تعديل ما اكتملش' : ''; });
   if (missing) ctx.say(`اتصمم ${ok} من ${p.slides!.length} شريحة. الشرائح اللي خلصت محفوظة. ${p.dk?.hybrid ? 'اكتب «كمّل» للمحاولة عبر المزود المجاني.' : 'اكتب «كمّل» عشان تعيد محاولة الشرائح الناقصة.'}`, 'error', ['resume']);
   else if (failed) ctx.say('النسخة السابقة من الشرائح محفوظة. جرّب التعديل تاني.', 'error');
-  else ctx.say(`العرض جاهز ✅ **${ok} شريحة**${p.dk!.notes ? ' مع ملاحظات المتحدث' : ''}.\n\n- **🎨 التنسيق**: غيّر الألوان والخط وحجم العناوين والغلاف فورًا ومجانًا.\n- دوس على أي شريحة وبعدين **✏️ تعديل النص** عشان تعدّل الكلام بإيدك.\n- أو اكتب طلبك هنا: "الشريحة 4 زحمة"، "ضيف شريحة عن الأعراض بعد 5".`, 'success', ['pptx', 'deck_pdf']);
+  else ctx.say(`العرض جاهز ✅ **${ok} شريحة**${p.dk!.notes ? ' مع ملاحظات المتحدث' : ''}.\n\n- قولّي أي تعديل في الشات: "انقل الشريحة 5 لمكان 2"، "حوّل الشريحة 3 لجدول"، "اعمل رسمة مخصصة في الشريحة 4"، "خلّي الألوان أغمق".\n- تقدر تنزّله **PowerPoint قابل للتعديل (Native)** وتعدّل النصوص والجداول والرسومات جوه PowerPoint مباشرة.`, 'success', ['editable', 'pptx', 'deck_pdf']);
 }
 
 export async function resumeDeck(ctx: Ctx) {
@@ -505,12 +609,22 @@ async function editCover(ctx: Ctx, message: string, instruction: string) {
   for (const k of Object.keys(label)) if (r[k] && r[k] !== (current as any)[k]) changes.push(`${label[k]}: ${r[k]}`);
   if (r.nameSize) changes.push(`حجم الأسماء: ${Math.round(NS[r.nameSize] * 100)}%`);
   if (r.titleSize) changes.push(`حجم العنوان: ${Math.round(TS[r.titleSize] * 100)}%`);
+  const NL: Record<string, string> = { list: 'قائمة منظمة تحت بعض', columns: 'عمودين منظمين', inline: 'في سطر واحد' };
+  if (r.nameLayout) changes.push(`ترتيب الأسماء: ${NL[r.nameLayout]}`);
+  if (r.coverBg) changes.push(`خلفية الغلاف: ${r.coverBg === 'white' ? 'بيضاء صافية' : 'غامقة'}`);
   ctx.progress('');
-  if (!changes.length) return ctx.say(`مقدرتش أفهم التعديل المطلوب على الغلاف، فما غيّرتش حاجة.${r.unsupported ? `\n⚠️ مش مدعوم: ${r.unsupported}` : ''}\nاكتب مثلًا: "كبّر الأسماء في الغلاف" أو "غيّر اسم الدكتور لـ ...".`, 'error');
+  if (!changes.length) return ctx.say(`مقدرتش أفهم التعديل المطلوب على الغلاف، فما غيّرتش حاجة.${r.unsupported ? `\n⚠️ مش مدعوم: ${r.unsupported}` : ''}\nاكتب مثلًا: "خلي الأسماء بشكل منظم" أو "خلي الخلفية بيضاء" أو "غيّر اسم الدكتور لـ ...".`, 'error');
   await applyStyle(ctx, q => {
     if (deck) {
       q.coverInfo = { presenter: r.student || ci.presenter, institution: r.university || ci.institution, date: r.date || ci.date };
-      q.style = { ...DEFAULT_STYLE, ...(q.style || {}), ...(r.nameSize ? { coverNameScale: NS[r.nameSize] } : {}), ...(r.titleSize ? { coverTitleScale: TS[r.titleSize] } : {}) };
+      q.style = {
+        ...DEFAULT_STYLE,
+        ...(q.style || {}),
+        ...(r.nameSize ? { coverNameScale: NS[r.nameSize] } : {}),
+        ...(r.titleSize ? { coverTitleScale: TS[r.titleSize] } : {}),
+        ...(r.nameLayout ? { nameLayout: r.nameLayout } : {}),
+        ...(r.coverBg ? { palette: r.coverBg === 'white' ? 'pure-white' : 'deep-blue' } : {}),
+      };
       const s0 = q.slides?.[0];
       if (s0?.data) s0.data = { ...s0.data, ...(r.title ? { title: r.title } : {}), ...(r.subtitle ? { subtitle: r.subtitle } : {}) };
       if (r.title) q.title = r.title;
@@ -518,6 +632,8 @@ async function editCover(ctx: Ctx, message: string, instruction: string) {
       q.cover = { ...q.cover, ...Object.fromEntries(['student', 'university', 'faculty', 'course', 'professor', 'date'].filter(k => r[k]).map(k => [k, r[k]])) };
       if (r.title) q.title = r.title;
       q.coverStyle = { nameScale: r.nameSize ? NS[r.nameSize] : q.coverStyle?.nameScale || 1, titleScale: r.titleSize ? TS[r.titleSize] : q.coverStyle?.titleScale || 1 };
+      if (r.nameLayout) q.docFormat = { ...DEFAULT_FORMAT, ...(q.docFormat || {}), nameLayout: r.nameLayout };
+      if (r.coverBg) q.docStyle = { ...DEFAULT_DOC_STYLE, ...(q.docStyle || {}), theme: r.coverBg === 'white' ? 'white' : 'modern' };
     }
   }, 'تعديل الغلاف');
   return ctx.say(`اتعدّل الغلاف فعلًا ✅\n${changes.map(c => '- ' + c).join('\n')}${r.unsupported ? `\n⚠️ مقدرش أعمل: ${r.unsupported}` : ''}\n${deck ? 'الشريحة الأولى اتحدّثت في المعاينة.' : 'الغلاف بيظهر في الملف، حمّله من هنا:'}`, 'success', deck ? undefined : ['premium_pdf', 'word']);
@@ -699,6 +815,13 @@ async function editResearch(ctx: Ctx, steps: EditStep[], selected: number | null
       if (step.action === 'pick_image') continue;
       if (action === 'add') order.splice(targets[0] ?? order.length, 0, -index-1);
       if (action === 'remove') for (const n of targets.sort((a,b) => b-a)) order.splice(n-1, 1);
+      if (action === 'reorder' && targets.length >= 2) {
+        const fromIdx = targets[0] - 1, toIdx = targets[1] - 1;
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx < order.length && toIdx < order.length && fromIdx !== toIdx) {
+          const [moved] = order.splice(fromIdx, 1);
+          order.splice(toIdx, 0, moved);
+        }
+      }
     }
     changed = true;
   }
@@ -750,6 +873,47 @@ async function executeStep(ctx: Ctx, plan: EditStep, message: string, selected: 
 
   const targets: number[] = plan.targets.filter((n: number) => n >= 1 && n <= items.length).map((n: number) => n - 1);
 
+  if (plan.action === 'reorder') {
+    const raw = plan.targets.filter((n: number) => n >= 1 && n <= items.length);
+    if (raw.length < 2 || raw[0] === raw[1]) {
+      ctx.progress('');
+      return ctx.say('قولّي رقم العنصر والمكان الجديد (مثال: "انقل الشريحة 5 لمكان 2").', 'error');
+    }
+    const from = raw[0] - 1, to = raw[1] - 1;
+    snapshot(ctx, `نقل ${raw[0]} إلى ${raw[1]}`);
+    ctx.update(q => {
+      if (deck && q.slides) {
+        const [moved] = q.slides.splice(from, 1);
+        q.slides.splice(to, 0, moved);
+      } else if (q.outline && q.sections) {
+        const [movedOut] = q.outline.splice(from, 1);
+        const [movedSec] = q.sections.splice(from, 1);
+        q.outline.splice(to, 0, movedOut);
+        q.sections.splice(to, 0, movedSec);
+      }
+    });
+    if (deck) await redraw(ctx);
+    ctx.progress('');
+    return ctx.say(`نقلت ${deck ? 'الشريحة' : 'القسم'} من رقم ${raw[0]} لمكان ${raw[1]} ✅ (اكتب "تراجع" لو عاوز ترجع الترتيب القديم).`, 'success');
+  }
+
+  if (plan.action === 'design_slide') {
+    if (!deck) {
+      ctx.progress('');
+      return ctx.say('التصميم المخصص بالرسومات متاح للعروض التقديمية. للبحث اطلب إضافة Diagram في قسم معين.', 'error');
+    }
+    const pick = targets.length ? targets : selected !== null ? [selected] : [];
+    if (!pick.length) {
+      ctx.progress('');
+      return ctx.say('قولّي رقم الشريحة اللي عاوز أصممها برسمة مخصصة.', 'error');
+    }
+    snapshot(ctx, 'تصميم مخصص للشريحة ' + pick.map(i => i + 1).join('، '));
+    ctx.progress('بصمم رسمة مخصصة للشريحة…');
+    await designBatch(ctx, pick, plan.instruction || undefined);
+    ctx.progress('');
+    return ctx.say(`صممت الشريحة ${pick.map(i => i + 1).join('، ')} برسمة SVG مخصصة ✅ (اكتب "تراجع" لو عاوز ترجّع القالب).`, 'success');
+  }
+
   if (plan.action === 'remove') {
     if (!targets.length) return ctx.say('مش واضح أشيل أنهي واحد. قولّي الرقم.');
     if (!deck && targets.some(i => p.ro?.requiredHeadings?.includes(items[i]))) {
@@ -768,7 +932,7 @@ async function executeStep(ctx: Ctx, plan: EditStep, message: string, selected: 
   }
 
   if (plan.action === 'add') {
-    if (deck && items.length >= 50) throw new Error('العرض وصل لـ٥٠ شريحة. عدّل شريحة موجودة.');
+    if (deck && items.length >= HOMEWORK_LIMITS.deckSlides) throw new Error(`العرض وصل لـ${HOMEWORK_LIMITS.deckSlides} شريحة. عدّل شريحة موجودة.`);
     const after = Math.min(items.length, Math.max(0, plan.targets[0] ?? items.length));
     snapshot(ctx, 'إضافة');
     if (deck) {
@@ -778,7 +942,7 @@ async function executeStep(ctx: Ctx, plan: EditStep, message: string, selected: 
       if (image) placeImage(ctx, [after], image);
       await redraw(ctx);
     } else {
-      if (items.length >= 14) return ctx.say('البحث وصل لـ١٤ قسم. اختار قسم موجود عشان تضيف المحتوى جوّاه.', 'error');
+      if (items.length >= HOMEWORK_LIMITS.researchSections) return ctx.say(`البحث وصل لـ${HOMEWORK_LIMITS.researchSections} قسم. اختار قسم موجود عشان تضيف المحتوى جوّاه.`, 'error');
       const words = Math.round((ctx.get().outline!.reduce((n, o) => n + o.words, 0) / ctx.get().outline!.length));
       ctx.update(q => { q.outline!.splice(after, 0, { heading: (plan.heading?.trim() || plan.instruction).slice(0, 200), focus: plan.instruction.slice(0, 600), words }); q.sections!.splice(after, 0, null); });
       ctx.progress('بكتب الجزء الجديد…');
@@ -849,7 +1013,7 @@ async function executeStep(ctx: Ctx, plan: EditStep, message: string, selected: 
     if (f.header) d.header = f.header;
     const st0 = { ...DEFAULT_DOC_STYLE, ...(p.docStyle || {}) };
     const st = { ...st0, ...(f.size ? { size: f.size } : {}), ...(f.theme ? { theme: f.theme } : {}) };
-    const L: Record<string, string> = { padded: '01', decimal: '1', roman: 'I', letters: 'أ / A', none: 'من غير ترقيم', auto: 'تلقائي', '1.15': 'مفرد', '1.5': '1.5', '2': 'دبل', narrow: 'ضيقة', normal: 'عادية', wide: 'واسعة', end: 'في الطرف', center: 'في النص', start: 'الطرف التاني', compact: 'صغير', large: 'كبير', modern: 'طبي عصري', academic: 'أكاديمي', clinical: 'هادي', elegant: 'فخم' };
+    const L: Record<string, string> = { padded: '01', decimal: '1', roman: 'I', letters: 'أ / A', none: 'من غير ترقيم', auto: 'تلقائي', '1.15': 'مفرد', '1.5': '1.5', '2': 'دبل', narrow: 'ضيقة', normal: 'عادية', wide: 'واسعة', end: 'في الطرف', center: 'في النص', start: 'الطرف التاني', compact: 'صغير', large: 'كبير', white: 'أبيض نظيف', modern: 'طبي عصري', academic: 'أكاديمي', clinical: 'هادي', elegant: 'فخم' };
     const changes: string[] = [];
     if (d.numbering !== d0.numbering) changes.push('ترقيم العناوين: ' + L[d.numbering]);
     if (d.lineSpacing !== d0.lineSpacing) changes.push('المسافة بين السطور: ' + L[d.lineSpacing]);

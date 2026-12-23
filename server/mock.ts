@@ -55,6 +55,11 @@ export function mockAI(_schema: unknown, system: string, user: string): any {
     if (u.HAS_IMAGE) return { action: 'answer', targets: [], files: [], instruction: '', reply: 'شايف السكرين شوت: فيها شريحة عنوانها كبير.' };
     if (/ليه|معلق|واقف|بطيء/.test(m)) return { action: 'answer', targets: [], instruction: '', reply: u.STATE?.lastError ? `وقفت عند ${u.STATE.done} من ${u.STATE.total} بسبب: ${u.STATE.lastError}. اكتب كمّل.` : `خلصت ${u.STATE?.done ?? 0} من ${u.STATE?.total ?? 0}.` };
     if (/ترقيم|روماني|دبل|سطور|فانكوفر|Vancouver|الفهرس|حواشي/i.test(m)) return { action: 'restyle', targets: [], instruction: m, reply: 'تمام، هظبط التنسيق.' };
+    if (/انقل|بدّل|بدل|حرك|حرّك/.test(m)) {
+      const nums = (m.match(/\d+/g) || []).map(Number);
+      if (nums.length >= 2) return { action: 'reorder', targets: [nums[0], nums[1]], files: [], instruction: m, reply: `تمام، هنقل رقم ${nums[0]} لمكان ${nums[1]}.` };
+    }
+    if (/رسمة مخصصة|إنفوجرافيك|انفوجرافيك|تصميم مخصص/.test(m)) return { action: 'design_slide', targets: [num || u.SELECTED || 2], files: [], instruction: m, reply: 'تمام، هصمم الشريحة دي برسمة مخصصة.' };
     if (/احذف|امسح|شيل/.test(m)) return { action: 'remove', targets: num ? [num] : [], instruction: 'remove', reply: 'تمام، هشيلها.' };
     if (/زود|ضيف|أضف/.test(m) && /سلايد|شريحة|جزء|قسم/.test(m)) return { action: 'add', targets: [u.ITEMS.length], instruction: m, reply: 'تمام، هضيف جزء جديد في الآخر.' };
     if (u.ITEMS.length && /كبّر العناوين|كبر العناوين|أغمق|غيّر الخط/.test(m) && !num) return { action: 'restyle', targets: [], instruction: m, reply: 'تمام، هغيّر التنسيق.' };
@@ -90,16 +95,19 @@ export function mockAI(_schema: unknown, system: string, user: string): any {
   if (/request about the COVER/.test(system)) {
     const r = u.REQUEST as string;
     const name = (r.match(/اسمي ([^،,]+)/) || [])[1] || '';
-    return { title: '', subtitle: '', student: name.trim(), university: '', faculty: '', course: '', professor: '', date: '', nameSize: /كبر|كبّر/.test(r) ? 'large' : '', titleSize: '', unsupported: /لوجو|logo/i.test(r) ? 'إضافة لوجو' : '' };
+    const nameLayout = /عمودين|two columns|columns/i.test(r) ? 'columns' : /جنب بعض|سطر واحد|inline/i.test(r) ? 'inline' : /منظم|تحت بعض|قائمة|list|مرقم/i.test(r) ? 'list' : '';
+    const coverBg = /ابيض|أبيض|بيضا|بيضاء|white/i.test(r) ? 'white' : /غامق|اسود|أسود|dark/i.test(r) ? 'dark' : '';
+    return { title: '', subtitle: '', student: name.trim(), university: '', faculty: '', course: '', professor: '', date: '', nameSize: /كبر|كبّر/.test(r) ? 'large' : '', titleSize: '', nameLayout, coverBg, unsupported: /لوجو|logo/i.test(r) ? 'إضافة لوجو' : '' };
   }
   if (/Map the student's formatting request/.test(system)) {
     const r = u.REQUEST as string;
-    return { numbering: /روماني|roman/i.test(r) ? 'roman' : /1، 2|ارقام عادية|1, 2/.test(r) ? 'decimal' : '', lineSpacing: /دبل|double|2/.test(r) ? '2' : /1\.5|ونص/.test(r) ? '1.5' : '', margins: '', pageNumber: /النص|center|المنتصف/.test(r) ? 'center' : '', toc: /شيل الفهرس/.test(r) ? 'off' : '', abstract: '', header: '', citationStyle: /vancouver|فانكوفر/i.test(r) ? 'Vancouver' : '', size: '', theme: '', unsupported: /حواشي|footnote/i.test(r) ? 'الحواشي السفلية' : '', reply: 'تمام، غيّرت التنسيق.' };
+    return { numbering: /روماني|roman/i.test(r) ? 'roman' : /1، 2|ارقام عادية|1, 2/.test(r) ? 'decimal' : '', lineSpacing: /دبل|double|2/.test(r) ? '2' : /1\.5|ونص/.test(r) ? '1.5' : '', margins: '', pageNumber: /النص|center|المنتصف/.test(r) ? 'center' : '', toc: /شيل الفهرس/.test(r) ? 'off' : '', abstract: '', header: '', citationStyle: /vancouver|فانكوفر/i.test(r) ? 'Vancouver' : '', size: '', theme: /ابيض|أبيض|بيضا|بيضاء|white/i.test(r) ? 'white' : '', unsupported: /حواشي|footnote/i.test(r) ? 'الحواشي السفلية' : '', reply: 'تمام، غيّرت التنسيق.' };
   }
   if (/Map the student's visual request/.test(system)) {
     const cur = u.CURRENT || {};
     const bigger = /كبر|كبّر|bigger/.test(u.REQUEST);
-    return { palette: /غامق|أغمق|dark/.test(u.REQUEST) ? 'navy' : '', fonts: '', titleScale: (cur.titleScale || 1) + (bigger ? 0.15 : 0), bodyScale: cur.bodyScale || 1, showNumbers: cur.showNumbers ?? true, reply: 'تمام، غيّرت التنسيق.' };
+    const white = /ابيض|أبيض|بيضا|بيضاء|white/i.test(u.REQUEST);
+    return { palette: white ? 'pure-white' : /غامق|أغمق|dark/.test(u.REQUEST) ? 'navy' : '', fonts: '', titleScale: (cur.titleScale || 1) + (bigger ? 0.15 : 0), bodyScale: cur.bodyScale || 1, showNumbers: cur.showNumbers ?? true, reply: 'تمام، غيّرت التنسيق.' };
   }
   if (/elite presentation designer/.test(system)) {
     return {

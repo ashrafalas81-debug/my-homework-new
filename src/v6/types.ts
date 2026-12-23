@@ -26,7 +26,7 @@ export type DeckOptions = {
   content: string;
   slides: number;
   language: 'English' | 'Arabic';
-  style: 'clinical' | 'modern' | 'academic' | 'bold';
+  style: 'white' | 'clinical' | 'modern' | 'academic' | 'emerald' | 'slate' | 'bold';
   imagery: 'illustrations' | 'photos' | 'diagrams' | 'mixed';
   notes: boolean;
   audience: string;
@@ -38,7 +38,7 @@ export type DeckOptions = {
 };
 
 export type DeckTheme = { bg: string; surface: string; text: string; muted: string; accent: string; accent2: string; headingFont: string; bodyFont: string };
-export type SlidePlan = { art?: {src:string;credit:string}; title: string; layout: string; keyMessage: string; content: string; custom: boolean; lockedTitle?: boolean; imageIndex?: number };
+export type SlidePlan = { art?: {src:string;credit:string}; title: string; layout: string; keyMessage: string; content: string; custom: boolean; lockedTitle?: boolean; imageIndex?: number; imageQuery?: string };
 export type SlideState = { visualReview?: 'verified' | 'student' | 'needs-image' | 'not-required'; plan: SlidePlan; data?: SlideData; custom?: boolean; html: string; notes: string; status: 'waiting' | 'working' | 'done' | 'error'; error?: string };
 
 export type Cover = { student: string; university: string; faculty: string; course: string; professor: string; date: string };

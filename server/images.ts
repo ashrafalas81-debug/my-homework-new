@@ -21,7 +21,9 @@ const ALLOWED = /^(public domain|pd|cc0|no restrictions|cc[ -]?by(?:[ -]?sa)?(?:
 const UNSAFE = /\b(autopsy|cadaver|corpse|dissection|gore|nsfw|nude|naked|genital|dead body|execution|wound)\b/i;
 // Words that narrow Commons full-text search too much (verified live: long queries return 0–5 files).
 // Verified live: event photos of people, quizzes with blank labels and off-topic images slipped through.
-const OFF_TOPIC = /\b(quiz|blank|unlabel+ed|worksheet|conference|congress|demonstrating|symposium|portrait|selfie|poster|award|ceremony|chouette)\b|\d{4}-\d{2}-\d{2}/i;
+const OFF_TOPIC = /\b(quiz|blank|unlabel+ed|worksheet|conference|congress|demonstrating|symposium|portrait|selfie|poster|award|ceremony|chouette|webinar|flyer|flyers|box ad|advertisement|meetup|banner|brochure|screenshot|tweet|facebook|instagram|badge)\b|\d{4}-\d{2}-\d{2}/i;
+const NON_ENGLISH_FILE = /(?:[-_ (])(tr|es|de|fr|it|pt|ru|pl|nl|ca|el|gr|ar|ja|zh|ko|sv|fi|hu|cs|ro|uk|id|he|fa|vi|th|da|no|bg|sr|hr|sk|sl|et|lv|lt)(?:[-_ ).]|\.[a-z]+$)/i;
+const NON_ENGLISH_CHARS = /[\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFFğışçöüİĞŞÇÖÜ]/;
 const GENERIC = /\b(diagram|illustration|illustrated|anatomy|anatomical|image|picture|schematic|figure|drawing|overview|labelled|labeled|medical|of|the|and|with)\b/gi;
 
 /** Commons throttles bursts (HTTP 429/503); one polite retry after a short pause fixes most misses. */
@@ -54,6 +56,8 @@ export function pickCandidates(json: any, query: string, exclude: string[] = [])
     const title = String(p.title || '').replace(/^File:/, '');
     const desc = strip(meta.ImageDescription?.value || '');
     if (UNSAFE.test(title + ' ' + desc) || OFF_TOPIC.test(title)) continue;
+    // Strictly reject non-English diagram variants (e.g. "Knee diagram tr", Greek/Russian/Turkish labels)
+    if (NON_ENGLISH_FILE.test(title) || NON_ENGLISH_CHARS.test(title)) continue;
     if (exclude.includes(title)) continue;
     const w = Number(info.thumbwidth || info.width || 0), h = Number(info.thumbheight || info.height || 0);
     if (Math.max(Number(info.width || 0), Number(info.height || 0)) < 400 || !w || !h) continue;
@@ -68,7 +72,8 @@ export function pickCandidates(json: any, query: string, exclude: string[] = [])
     if (/diagram|illustration|anatomy|schematic|gray|openstax|blausen|servier|figure/i.test(hay)) score += 4;
     if (/\.svg$/i.test(title)) score += 2;
     if (/logo|icon|flag|map of|stamp/i.test(hay)) score -= 8;
-    if (/[-_ ](es|de|fr|it|pt|ru|pl|nl|ca)\.[a-z]+$/i.test(title)) score -= 3; // prefer English-labelled versions
+    if (/\b(en|english|labeled|diagram|anatomy|openstax|blausen|servier)\b/i.test(hay)) score += 3;
+    if (NON_ENGLISH_CHARS.test(desc)) score -= 8;
     out.push({
       title, url: info.descriptionurl || 'https://commons.wikimedia.org/wiki/' + encodeURIComponent(p.title),
       thumb: info.thumburl, width: w, height: h, license,
@@ -111,8 +116,30 @@ export async function findSlideImage(query: string, request: typeof fetch = fetc
   // First pass: only the curated medical-illustration collections hosted on Commons (labelled, textbook quality).
   try { candidates = await commons(`${core || q} (Blausen OR OpenStax OR Gray OR Servier OR "Anatomy and Physiology") filetype:bitmap|drawing`, request, q, exclude); }
   catch { candidates = []; }
+  // Pass 2: Official NIH Open-i (PubMed Central open-access biomedical figures — 100% English, peer-reviewed).
+  if (!candidates.length) {
+    try {
+      const nihItems = await openi(core || q, request);
+      for (const item of nihItems.slice(0, 3)) {
+        if (!item.full || exclude.includes(item.title)) continue;
+        try {
+          const data = await fetchGalleryImage(item.full, request);
+          if (!/^data:image\/(jpeg|png|gif|webp);base64,/.test(data)) continue;
+          return {
+            data,
+            width: item.width || 800,
+            height: item.height || 600,
+            attribution: item.credit,
+            sourceUrl: item.page || item.full,
+            license: item.license,
+            title: item.title || q,
+          };
+        } catch { /* try next Open-i candidate */ }
+      }
+    } catch { /* fall through to general Wikimedia & Openverse */ }
+  }
   for (const t of candidates.length ? [] : tries) {
-    candidates = await commons(t + ' filetype:bitmap|drawing', request, q, exclude);
+    candidates = await commons(t + ' filetype:bitmap|drawing', request, t, exclude);
     if (candidates.length) break;
   }
   for (const c of candidates.slice(0, 3)) {
@@ -131,47 +158,127 @@ export async function findSlideImage(query: string, request: typeof fetch = fetc
       };
     } catch { /* try the next candidate */ }
   }
+  // Fallback: search Openverse (CC/PD photos & diagrams) when Wikimedia Commons has no suitable match.
+  try {
+    const baseQ = core || q;
+    let ovItems = await openverse(baseQ, request);
+    const shortQ = baseQ.split(' ').slice(0, 2).join(' ');
+    if (!ovItems.length && shortQ.length >= 3 && shortQ !== baseQ) {
+      ovItems = await openverse(shortQ, request);
+    }
+    for (const item of ovItems.slice(0, 4)) {
+      if (!item.full || exclude.includes(item.title) || OFF_TOPIC.test(item.title)) continue;
+      if (item.width && item.height) {
+        const ratio = item.width / item.height;
+        if (Math.max(item.width, item.height) < 400 || ratio > 3.2 || ratio < 0.3) continue;
+      }
+      try {
+        const data = await fetchGalleryImage(item.full, request);
+        if (!/^data:image\/(jpeg|png|gif|webp);base64,/.test(data)) continue;
+        return {
+          data,
+          width: item.width || 800,
+          height: item.height || 600,
+          attribution: item.credit,
+          sourceUrl: item.page || item.full,
+          license: item.license,
+          title: item.title || q,
+        };
+      } catch { /* try next Openverse candidate */ }
+    }
+  } catch { /* Openverse unavailable; leave slide without image */ }
   return null;
 }
 
 
 /* ───────── Gallery: several licensed choices the student can pick from ───────── */
 
-export type GalleryItem = { thumb: string; full: string; title: string; credit: string; license: string; source: 'Wikimedia' | 'Openverse'; page: string; width: number; height: number };
+export type GalleryItem = { thumb: string; full: string; title: string; credit: string; license: string; source: 'Wikimedia' | 'NIH Open-i' | 'Openverse'; page: string; width: number; height: number };
 
-const IMAGE_HOSTS = /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|api\.openverse\.org|api\.openverse\.engineering|live\.staticflickr\.com|farm\d+\.staticflickr\.com)\//;
+const IMAGE_HOSTS = /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|openi\.nlm\.nih\.gov|api\.openverse\.org|api\.openverse\.engineering|live\.staticflickr\.com|farm\d+\.staticflickr\.com)\//;
+
+/** Official NIH Open-i (PubMed Central open-access biomedical images: X-rays, MRIs, anatomy, rehab figures). */
+async function openi(query: string, request: typeof fetch): Promise<GalleryItem[]> {
+  const u = new URL('https://openi.nlm.nih.gov/api/search');
+  u.searchParams.set('query', query);
+  u.searchParams.set('m', '1');
+  u.searchParams.set('n', '8');
+  u.searchParams.set('it', 'xg,ph,mc');
+  const r = await politeFetch(request, u, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+  if (!r.ok) return [];
+  const j: any = await r.json();
+  return (j.list || [])
+    .filter((x: any) => x.imgLarge && !UNSAFE.test(String(x.imgTitle || x.title || '')))
+    .map((x: any) => {
+      const full = 'https://openi.nlm.nih.gov' + String(x.imgLarge);
+      const thumb = x.imgThumb ? 'https://openi.nlm.nih.gov' + String(x.imgThumb) : full;
+      const title = strip(String(x.imgTitle || x.title || query)).slice(0, 110);
+      const journal = strip(String(x.journal_title || 'PubMed Central')).slice(0, 50);
+      return {
+        thumb,
+        full,
+        title,
+        credit: `${title.slice(0, 60)} — ${journal}, Open Access via NIH Open-i`.slice(0, 180),
+        license: 'Open Access (PMC)',
+        source: 'NIH Open-i' as const,
+        page: x.pmc_url || 'https://openi.nlm.nih.gov/',
+        width: Number(x.imgLargeWidth || 800),
+        height: Number(x.imgLargeHeight || 600),
+      };
+    });
+}
+
 async function openverse(query: string, request: typeof fetch): Promise<GalleryItem[]> {
   const u = new URL('https://api.openverse.org/v1/images/');
   u.searchParams.set('q', query);
   u.searchParams.set('page_size', '12');
   u.searchParams.set('license_type', 'commercial,modification');
   u.searchParams.set('mature', 'false');
-  const r = await politeFetch(request, u, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  const r = await politeFetch(request, u, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
   if (!r.ok) return [];
   const j: any = await r.json();
-  return (j.results || []).filter((x: any) => x.thumbnail && !UNSAFE.test(`${x.title} ${(x.tags || []).map((t: any) => t.name).join(' ')}`)).map((x: any) => ({
+  return (j.results || []).filter((x: any) => x.thumbnail && !UNSAFE.test(`${x.title} ${(x.tags || []).map((t: any) => t.name).join(' ')}`) && !OFF_TOPIC.test(String(x.title || ''))).map((x: any) => ({
     thumb: x.thumbnail, full: IMAGE_HOSTS.test(String(x.url || '')) ? String(x.url) : x.thumbnail, title: String(x.title || '').slice(0, 120),
-    credit: `${String(x.title || 'Image').slice(0, 70)} — ${String(x.creator || 'unknown').slice(0, 50)}, ${String(x.license || '').toUpperCase()} ${x.license_version || ''}, via ${x.source || 'Openverse'}`.slice(0, 220),
+    credit: `${String(x.title || 'Image').slice(0, 60)} — ${String(x.creator || 'unknown').slice(0, 40)}, ${String(x.license || '').toUpperCase()} ${x.license_version || ''}, via ${x.source || 'Openverse'}`.slice(0, 180),
     license: `${x.license} ${x.license_version || ''}`.trim(), source: 'Openverse' as const, page: x.foreign_landing_url || '', width: Number(x.width || 0), height: Number(x.height || 0),
   }));
 }
 
-/** Up to ~16 licensed images for a topic from Wikimedia Commons and Openverse. */
+/** Up to ~18 licensed images for a topic from Wikimedia Commons, NIH Open-i (PubMed Central), and Openverse. */
 export async function searchGallery(query: string, request: typeof fetch = fetch): Promise<GalleryItem[]> {
   const q = query.replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
   if (q.length < 2) return [];
   const core = q.replace(GENERIC, ' ').replace(/\s+/g, ' ').trim() || q;
-  const [wiki, ov] = await Promise.all([
-    commons(core + ' filetype:bitmap|drawing', request, core).catch(() => [] as Candidate[]),
-    openverse(core, request).catch(() => [] as GalleryItem[]),
-  ]);
-  const w: GalleryItem[] = wiki.slice(0, 10).map(c => ({
-    thumb: c.thumb.replace(/\/\d+px-/, '/500px-'), full: c.thumb, title: c.title,
-    credit: `${c.title.replace(/\.[a-z]+$/i, '')} — ${c.artist}, ${c.license}, via Wikimedia Commons`.slice(0, 220),
-    license: c.license, source: 'Wikimedia', page: c.url, width: c.width, height: c.height,
-  }));
-  const out: GalleryItem[] = [];
-  for (let i = 0; out.length < 16 && (i < w.length || i < ov.length); i++) { if (w[i]) out.push(w[i]); if (ov[i]) out.push(ov[i]); }
+  const runSearch = async (term: string) => {
+    const [wiki, nih, ov] = await Promise.all([
+      commons(term + ' filetype:bitmap|drawing', request, term).catch(() => [] as Candidate[]),
+      openi(term, request).catch(() => [] as GalleryItem[]),
+      openverse(term, request).catch(() => [] as GalleryItem[]),
+    ]);
+    const w: GalleryItem[] = wiki.slice(0, 8).map(c => ({
+      thumb: c.thumb.replace(/\/\d+px-/, '/500px-'), full: c.thumb, title: c.title,
+      credit: `${c.title.replace(/\.[a-z]+$/i, '')} — ${c.artist}, ${c.license}, via Wikimedia Commons`.slice(0, 180),
+      license: c.license, source: 'Wikimedia', page: c.url, width: c.width, height: c.height,
+    }));
+    const merged: GalleryItem[] = [];
+    for (let i = 0; merged.length < 18 && (i < w.length || i < nih.length || i < ov.length); i++) {
+      if (w[i]) merged.push(w[i]);
+      if (nih[i]) merged.push(nih[i]);
+      if (ov[i]) merged.push(ov[i]);
+    }
+    return merged;
+  };
+  let out = await runSearch(core);
+  // If a long 3–5 word query returned few/no hits, automatically broaden to the core 2 words.
+  const shortCore = core.split(' ').slice(0, 2).join(' ');
+  if (out.length < 3 && shortCore.length >= 3 && shortCore !== core) {
+    const extra = await runSearch(shortCore);
+    const seen = new Set(out.map(x => x.full));
+    for (const item of extra) {
+      if (out.length >= 18) break;
+      if (!seen.has(item.full)) { seen.add(item.full); out.push(item); }
+    }
+  }
   return out;
 }
 

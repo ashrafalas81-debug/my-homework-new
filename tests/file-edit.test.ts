@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { readView, viewPath } from '../src/routes';
-import { replaceParts } from '../src/edit/office';
+import { replaceAllInOffice, replaceParts } from '../src/edit/office';
 import { validateProposal, type Proposal } from '../shared/fileEdit';
 
 it('opens the independent editor on reload', () => {
@@ -31,3 +31,11 @@ it('blocks truncated serialized edits and partial batches before preview',()=>{
  expect(validEdits([first],request,true)).toBe(false)
  expect(validEdits([first,{...first,paragraph:2,before:'Monday',text:'Friday'}],request,true)).toBe(true)
 })
+
+it('replaces all occurrences in-place via replaceAllInOffice without AI', async () => {
+  const f = new File(['Prepared by Ahmed Ali\nReviewer: Ahmed Ali'], 'notes.txt', { type: 'text/plain' });
+  const { blob, count } = await replaceAllInOffice(f, 'txt', 'Ahmed Ali', 'Omar Hassan', new AbortController().signal);
+  expect(count).toBe(2);
+  expect(await blob.text()).toBe('Prepared by Omar Hassan\nReviewer: Omar Hassan');
+  await expect(replaceAllInOffice(f, 'txt', 'NotPresent', 'X', new AbortController().signal)).rejects.toThrow();
+});

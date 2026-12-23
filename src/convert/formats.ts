@@ -7,6 +7,8 @@ export const formats = {
   jpg:['صور JPG','صور أصغر للمشاركة.'],
   pdf: ['PDF منسّق', 'مستند بتنسيق موحّد.'],
   'pdf-original': ['PDF بشكل العرض', 'بيحافظ على ترتيب الشرائح. الخطوط غير المتاحة ممكن تتبدل.'],
+  'pdf-extract': ['استخراج / تقسيم صفحات PDF', 'احفظ الصفحات اللي تختارها فقط في ملف PDF جديد.'],
+  'pdf-merge': ['دمج ملفات PDF في ملف واحد', 'اجمع عدة ملفات PDF بالترتيب في ملف واحد مجانًا.'],
   'word-text': ['Word قابل للتعديل', 'بيستخرج النص المتاح. راجع الصور والجداول. للحفاظ على الشكل اختار Word بالشكل الأصلي.'],
   'word-image': ['Word بالشكل الأصلي', 'كل صفحة أو شريحة كصورة.'],
   pptx: ['PowerPoint', 'كل صفحة كصورة على شريحة.'],
@@ -14,16 +16,32 @@ export const formats = {
 export type Format = keyof typeof formats;
 export const outputs: Record<string, readonly Format[]> = {
   txt: ['pdf','word-text','pptx'], md: ['pdf','word-text','pptx'],
-  docx: ['pdf','pptx','png','jpg'], pdf: ['pptx', 'word-image', 'word-text','png','jpg'],
+  docx: ['pdf','pptx','png','jpg'], pdf: ['pdf-extract', 'pptx', 'word-image', 'word-text','png','jpg'],
+  'pdf-multi': ['pdf-merge'],
   pptx: ['pdf-original', 'word-image', 'word-text','png','jpg'],
+  jpg: ['pdf', 'pptx'], jpeg: ['pdf', 'pptx'], png: ['pdf', 'pptx'], webp: ['pdf', 'pptx'],
 };
 
 export type Output = { blob: Blob; name: string; detail: string };
 
-export async function convert({ file, text, format, first, last, palette, signal, progress }: {
-  file: File | null; text: string; format: Format; first: number; last?: number;
-  palette: 'university' | 'clinical' | 'simple'; signal: AbortSignal; progress: (s: string) => void;
+export async function convert({ file, files, text, format, first, last, palette, signal, progress }: {
+  file: File | null; files?: File[]; text: string; format: Format; first: number; last?: number;
+  palette: import('./options').Palette; signal: AbortSignal; progress: (s: string) => void;
 }): Promise<Output> {
+  const pdfFiles = (files?.length ? files : []).filter(f => /\.pdf$/i.test(f.name));
+  if (format === 'pdf-merge' && pdfFiles.length >= 2) {
+    const title = filename(pdfFiles[0].name.replace(/\.[^.]+$/, '') || 'merged');
+    return (await import('./generate')).mergePdfs(pdfFiles, title, signal, progress);
+  }
+  const imageFiles = (files?.length ? files : file ? [file] : []).filter(f => /\.(jpe?g|png|webp)$/i.test(f.name));
+  if (imageFiles.length) {
+    const title = imageFiles.length === 1 ? imageFiles[0].name.replace(/\.[^.]+$/, '') : 'صور مجمّعة';
+    const name = filename(title);
+    const gen = await import('./generate');
+    return format === 'pptx'
+      ? gen.imagesToDeck(imageFiles, name, signal, progress)
+      : gen.imagesToPdf(imageFiles, name, signal, progress);
+  }
   const title = file?.name.replace(/\.[^.]+$/, '') || 'مستند دراسي';
   const name = filename(title);
   const report = (n: number) => progress('بجهّز الصفحة ' + n + '…');
@@ -91,12 +109,15 @@ export async function convert({ file, text, format, first, last, palette, signal
       const total=pdf.document.numPages;
       if((last??total)-first+1>conversionLimits.pdf.maxPages)throw Error('الملف '+total+' صفحة. اختار من '+first+' إلى '+(first+499)+' ثم كمّل من '+(first+500)+' من إعدادات التحويل.');
       const pages=selectedPages(first,last??total,total,conversionLimits.pdf.maxPages);
+      if (format === 'pdf-extract') {
+        return await (await import('./generate')).extractPdfPages(file, pages, name, signal, progress);
+      }
       return await convertPages(pdf.document,pages,format,name);
     } finally {await pdf.close()}
   }
   if (file && /\.docx$/i.test(file.name)) {
     const { premium } = await import('../../file-studio/premium');
-    const theme = { university: 'academic', clinical: 'modern', simple: 'clinical' } as const;
+    const theme = { white: 'white', university: 'academic', clinical: 'modern', simple: 'clinical', navy: 'modern' } as const;
     const parts:Output[]=[];
     const emit=async(blob:Blob)=>{
       const base=name+(parts.length?'-'+(parts.length+1):'');
@@ -111,7 +132,7 @@ export async function convert({ file, text, format, first, last, palette, signal
     ? (await (await import('./premium')).readPremiumFile(file))
     : { blocks: makeTextBlocks(text), notes: [] };
   validateContent(blocks.blocks);
-  if(format==='pptx')return (await import('./generate')).textSlides(blocks.blocks,name,signal,progress);
+  if(format==='pptx')return (await import('./generate')).textSlides(blocks.blocks,name,signal,progress,palette);
   if (format === 'pdf') {
     const { buildPremium } = await import('./premium');
     const result = await buildPremium(title, blocks.blocks, palette, 16, signal, progress);
