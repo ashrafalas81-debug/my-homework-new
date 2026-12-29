@@ -7,6 +7,6 @@ export const HOMEWORK_LIMITS = {
   deckContent: 60_000,
   chatAttachment: 12_000,
   attachments: 4,
-  pdfPages: 40,
+  pdfPages: 120,
   scannedPages: 6,
 } as const;

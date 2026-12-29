@@ -12,7 +12,7 @@ export const formats = {
   'pdf-rotate': ['تدوير صفحات PDF (90°)', 'تدوير كل الصفحات 90 درجة مجانًا.'],
   'pdf-number': ['ترقيم صفحات PDF', 'إضافة أرقام الصفحات أسفل كل صفحة مجانًا.'],
   'pdf-merge': ['دمج ملفات PDF في ملف واحد', 'اجمع عدة ملفات PDF بالترتيب في ملف واحد مجانًا.'],
-  'word-text': ['Word قابل للتعديل', 'بيستخرج النص المتاح. راجع الصور والجداول. للحفاظ على الشكل اختار Word بالشكل الأصلي.'],
+  'word-text': ['Word منظّم قابل للتعديل (بالصور والفهرس)', 'غلاف وفهرس وعناوين Bold مع تضمين صور السلايدات والرسومات تلقائيًا.'],
   'word-image': ['Word بالشكل الأصلي', 'كل صفحة أو شريحة كصورة.'],
   pptx: ['PowerPoint', 'كل صفحة كصورة على شريحة.'],
 } as const;
@@ -89,14 +89,21 @@ export async function convert({ file, files, text, format, first, last, palette,
         part=await (await import('./generate')).pageImages(doc,range,kind,out,signal,tick);
       }else if(kind==='pptx'){
         const {pdfToDeck}=await import('./pdf');
-        part={blob:await pdfToDeck(doc,range,title,signal,tick),name:out+'.pptx',detail:range.length+' شريحة'};
+        const label = range.length >= 3 && range.length <= 10 ? 'شرائح' : 'شريحة';
+        part={blob:await pdfToDeck(doc,range,title,signal,tick),name:out+'.pptx',detail:`${range.length} ${label}`};
       }else if(kind==='word-image'){
         const {slidesToWord}=await import('./powerpoint');
-        part={blob:await slidesToWord(doc,signal,tick,range),name:out+'.docx',detail:range.length+' صفحة'};
+        const label = range.length >= 3 && range.length <= 10 ? 'صفحات' : 'صفحة';
+        part={blob:await slidesToWord(doc,signal,tick,range),name:out+'.docx',detail:`${range.length} ${label} بالشكل الأصلي`};
       }else{
         const {pdfToWord}=await import('./pdf');
-        const word=await pdfToWord(doc,range,signal,tick);
-        part={blob:word.blob,name:out+'.docx',detail:word.empty.length?'صفحات بدون نص قابل للاستخراج '+word.empty.join('، '):range.length+' صفحة من الأصل'};
+        const word=await pdfToWord(doc,range,signal,tick,title);
+        const pageLabel = range.length >= 3 && range.length <= 10 ? 'صفحات' : 'صفحة';
+        const partsInfo = [
+          `${range.length} ${pageLabel} منظّمة (غلاف + فهرس)`,
+          ...(word.imagePages > 0 ? [`${word.imagePages} بالصور والرسومات`] : []),
+        ];
+        part={blob:word.blob,name:out+'.docx',detail:partsInfo.join(' · ')};
       }
       bytes+=part.blob.size;
       if(bytes>160*1024*1024)throw Error('الناتج تجاوز 160 ميجا. اختار نطاق أصغر بدءًا من صفحة '+pages[0]+'.');

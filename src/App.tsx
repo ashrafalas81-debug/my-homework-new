@@ -366,13 +366,15 @@ function Stepper({ value, min, max, onChange, unit }: { value: number; min: numb
 }
 
 function useUpload() {
-  const [state, setState] = useState<(ReadResult & { id: string; busy: string })[]>([]);
+  const [state, setState] = useState<(ReadResult & { id: string; busy: string; size?: number })[]>([]);
+  const [error, setError] = useState('');
   const controllers = useRef(new Map<string, AbortController>());
   useEffect(() => () => controllers.current.forEach(controller => controller.abort()), []);
   const add = async (files: FileList | null) => {
     if (!files?.length || controllers.current.size) return;
+    setError('');
     if (state.length + files.length > HOMEWORK_LIMITS.attachments) {
-      alert(`مسموح بـ${HOMEWORK_LIMITS.attachments} ملفات للمشروع. اختار الملفات المرتبطة بالمطلوب.`);
+      setError(`مسموح بـ ${HOMEWORK_LIMITS.attachments} ملفات للمشروع. اختار الملفات المرتبطة بالمطلوب.`);
       return;
     }
     const batch = Array.from(files, file => {
@@ -381,15 +383,15 @@ function useUpload() {
       controllers.current.set(id, controller);
       return { file, id, controller };
     });
-    setState(s => [...s, ...batch.map(({ file, id }) => ({ id, name: file.name, text: '', warnings: [], busy: 'بقرا الملف…' }))]);
+    setState(s => [...s, ...batch.map(({ file, id }) => ({ id, name: file.name, size: file.size, text: '', warnings: [], busy: 'بقرا الملف…' }))]);
     for (const { file, id, controller } of batch) {
       try {
         const result = await readFile(file, busy => setState(s => s.map(x => x.id === id ? { ...x, busy } : x)), controller.signal);
-        setState(s => s.map(x => x.id === id ? { ...result, id, busy: '' } : x));
+        setState(s => s.map(x => x.id === id ? { ...result, id, size: file.size, busy: '' } : x));
       } catch (e) {
         if (!controller.signal.aborted) {
           setState(s => s.filter(x => x.id !== id));
-          alert('مقدرتش أقرا ' + file.name + ': ' + (e as Error).message);
+          setError('مقدرتش أقرا ' + file.name + ': ' + (e as Error).message);
         }
       } finally {
         controllers.current.delete(id);
@@ -398,16 +400,23 @@ function useUpload() {
   };
   const remove = (id: string) => {
     controllers.current.get(id)?.abort();
+    setError('');
     setState(s => s.filter(x => x.id !== id));
   };
-  return { files: state, add, remove, text: state.map(x => `--- ${x.name} ---\n${x.text}`).join('\n\n'), busy: state.some(x => x.busy) };
+  return { files: state, add, remove, error, clearError: () => setError(''), text: state.map(x => `--- ${x.name} ---\n${x.text}`).join('\n\n'), busy: state.some(x => x.busy) };
+}
+
+function fmtSize(bytes?: number) {
+  if (!bytes) return '';
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} ميجا` : `${Math.max(1, Math.round(bytes / 1024))} ك.ب`;
 }
 
 function Upload({ u, label }: { u: ReturnType<typeof useUpload>; label: string }) {
   return (
     <div className="upload">
       <label className="upload-btn">📎 {label}<input type="file" multiple disabled={u.busy} accept=".pdf,.docx,.pptx,.txt,.md,.jpg,.jpeg,.png,.webp" onChange={e => { u.add(e.target.files); e.target.value = ''; }} /></label>
-      {u.files.map(f => <span key={f.id} className="file-chip">{f.busy ? '⏳ ' : '📄 '}{f.name}{f.busy && <small> {f.busy}</small>}<button type="button" onClick={() => u.remove(f.id)}>×</button></span>)}
+      {u.files.map(f => <span key={f.id} className="file-chip">{f.busy ? '⏳ ' : '📄 '}<bdi>{f.name}</bdi>{f.size ? <small> · {fmtSize(f.size)}</small> : null}{f.busy && <small> {f.busy}</small>}<button type="button" onClick={() => u.remove(f.id)}>×</button></span>)}
+      {u.error && <p className="convert-error" role="alert" style={{ marginTop: 6 }}>{u.error}</p>}
       {u.files.flatMap(f => f.warnings.map((warning, i) => <p key={f.id + i} role="status">{f.name} — {warning}</p>))}
     </div>
   );
@@ -617,8 +626,24 @@ function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void
       {step > 0 && <p className="guided-summary"><bdi>{o.topic}</bdi> <button type="button" onClick={() => setStep(0)}>تعديل</button></p>}
 
       {step === 0 && <>
-        <Field label="قوالب طبية جاهزة (اختياري — بضغطة واحدة)">
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <Field label="عنوان البحث أو الـ Assignment" hint="اكتب العنوان اللي هيظهر على الغلاف (وهنجيبلك صور طبية مطابقة ليه)">
+          <textarea rows={2} value={o.topic} onChange={e => set('topic', e.target.value)} placeholder="مثال: Myofascial Trigger Point: Pathophysiology and Physiotherapy Management" autoFocus />
+        </Field>
+        <Field label="نوع التسليم">
+          <Chips value={o.assignment ? 'assignment' : 'research'} onChange={v => setO(prev => ({ ...prev, assignment: v === 'assignment', extras: v === 'assignment' ? prev.extras.filter(extra => extra !== 'abstract') : prev.extras }))} options={[[ 'research', 'بحث علمي' ], [ 'assignment', 'Assignment' ]]} />
+        </Field>
+        <Field label="تعليمات الدكتور (اختياري)" hint="ارفع ملف/صورة التعليمات، أو سجّل فويس، أو اكتبها هنا.">
+          <Upload u={u} label="ارفع ملف أو صورة التعليمات" />
+          <textarea rows={3} value={o.instructions} onChange={e => set('instructions', e.target.value)} placeholder="أي شروط أو محاور مطلوبة من الدكتور…" />
+          <BriefAudio onBusy={setAudioBusy} onText={value => setO(old => ({ ...old, instructions: [old.instructions, value].filter(Boolean).join('\n\n') }))} />
+        </Field>
+        {hasReview && <Field label="النص المقروء من ملف التعليمات" hint="راجع النص وعدّل أي جزء اتقرا غلط قبل ما نكمّل.">
+          <textarea rows={6} dir="auto" value={brief} onChange={event => { setReview({ key: sourceKey, text: event.target.value }); setReviewed(undefined); }} />
+          <label className="toggle"><input type="checkbox" checked={reviewed === sourceKey} onChange={event => setReviewed(event.target.checked ? sourceKey : undefined)} /> راجعت النص وهو المطلوب للتسليم</label>
+        </Field>}
+        <details className="cover-box" style={{ marginTop: 6 }}>
+          <summary>🩺 قوالب طبية جاهزة (اختياري: Case Study · SOAP Note · Seminar)</summary>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
             <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
               setO(prev => ({ ...prev, assignment: true, pages: 6, instructions: 'Write a structured clinical Case Study: patient history, subjective/objective examination, clinical reasoning, differential diagnosis, evidence-based rehabilitation plan, and outcome measures.' }));
               setHeadings('Patient Profile & Chief Complaint\nClinical Examination & Findings\nClinical Reasoning & Diagnosis\nEvidence-Based Intervention Plan\nOutcome Measures & Prognosis');
@@ -632,22 +657,7 @@ function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void
               setHeadings('');
             }}>🎓 Seminar أكاديمي</button>
           </div>
-        </Field>
-        <Field label="نوع التسليم">
-          <Chips value={o.assignment ? 'assignment' : 'research'} onChange={v => setO(prev => ({ ...prev, assignment: v === 'assignment', extras: v === 'assignment' ? prev.extras.filter(extra => extra !== 'abstract') : prev.extras }))} options={[[ 'research', 'بحث علمي' ], [ 'assignment', 'Assignment' ]]} />
-        </Field>
-        <Field label="عنوان البحث كما يظهر على الغلاف" hint="هيتستخدم كمان للبحث عن صور طبية مطابقة لنفس الموضوع">
-          <textarea rows={2} value={o.topic} onChange={e => set('topic', e.target.value)} placeholder="مثال: Myofascial Trigger Point: Pathophysiology and Physiotherapy Management" autoFocus />
-        </Field>
-        <Field label="تعليمات الدكتور (اختياري — مرة واحدة فقط)" hint="ارفع ملف/صورة التعليمات، أو سجّل فويس، أو اكتبها هنا — مش هتتسأل عليها تاني.">
-          <Upload u={u} label="ارفع ملف أو صورة التعليمات" />
-          <textarea rows={3} value={o.instructions} onChange={e => set('instructions', e.target.value)} placeholder="أي شروط أو محاور مطلوبة من الدكتور…" />
-          <BriefAudio onBusy={setAudioBusy} onText={value => setO(old => ({ ...old, instructions: [old.instructions, value].filter(Boolean).join('\n\n') }))} />
-        </Field>
-        {hasReview && <Field label="النص المقروء من ملف التعليمات" hint="راجع النص وعدّل أي جزء اتقرا غلط قبل ما نكمّل.">
-          <textarea rows={6} dir="auto" value={brief} onChange={event => { setReview({ key: sourceKey, text: event.target.value }); setReviewed(undefined); }} />
-          <label className="toggle"><input type="checkbox" checked={reviewed === sourceKey} onChange={event => setReviewed(event.target.checked ? sourceKey : undefined)} /> راجعت النص وهو المطلوب للتسليم</label>
-        </Field>}
+        </details>
       </>}
 
       {step === 1 && <>
@@ -677,34 +687,6 @@ function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void
           <Field label="اللغة"><Chips value={o.language} onChange={v => set('language', v)} options={[['English', 'English'], ['Arabic', 'العربية']]} /></Field>
         </div>
 
-        <Field label="المستوى الدراسي">
-          <Chips value={o.level} onChange={v => set('level', v)} options={[['Undergraduate (years 1–2)', 'سنة أولى/تانية'], ['Undergraduate (years 3–5)', 'سنين متقدمة'], ['Internship / postgraduate', 'امتياز / دراسات عليا']]} />
-        </Field>
-
-        <Field label="نوع المصادر">
-          <Chips value={o.sourceMode} onChange={v => set('sourceMode', v)} options={[['scientific', 'علمية محكّمة', 'PubMed · Europe PMC'], ['general', 'بحث عام', 'OpenAlex'], ['none', 'بدون مراجع', 'معرفة أساسية']]} />
-        </Field>
-        {o.sourceMode !== 'none' && <>
-          <Field label="نظام المراجع"><Chips value={o.citationStyle} onChange={v => set('citationStyle', v)} options={[['APA', 'APA 7', '(Smith, 2024)'], ['Vancouver', 'Vancouver', '[1] بالترتيب'], ['Harvard', 'Harvard', 'Harvard style']]} /></Field>
-          <div className="row2">
-            <Field label="أقل عدد مراجع"><Chips value={o.minRefs} onChange={v => set('minRefs', v)} options={[[5, '5'], [10, '10'], [15, '15'], [20, '20']]} /></Field>
-            <Field label="حداثة المراجع"><Chips value={o.recentYears} onChange={v => set('recentYears', v)} options={[[5, 'آخر 5 سنين'], [10, 'آخر 10'], [0, 'أي وقت']]} /></Field>
-          </div>
-        </>}
-
-        <Field label="إضافات داخل البحث">
-          <Multi value={o.extras} onChange={v => set('extras', v)} options={[['abstract', 'Abstract'], ['tables', 'جداول'], ['diagrams', 'رسومات توضيحية متنوعة']]} />
-        </Field>
-
-        <div className="row2">
-          <Field label="العناوين الإلزامية (اختياري)" hint="سطر لكل عنوان بالترتيب المطلوب">
-            <textarea rows={2} dir="auto" value={headings} onChange={event => setHeadings(event.target.value)} placeholder="سيبها فاضية لو عايزني أقترحها" />
-          </Field>
-          <Field label="عدد نقاط الخاتمة" hint="٠ = تلقائي">
-            <Stepper value={o.conclusionPoints || 0} min={0} max={8} onChange={v => set('conclusionPoints', v)} unit="نقطة" />
-          </Field>
-        </div>
-
         <Field label="تصميم ولون البحث">
           <div className="doc-themes">{(Object.keys(DOC_THEMES) as DocTheme[]).map(k => {
             const t = DOC_THEMES[k];
@@ -713,8 +695,9 @@ function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void
           })}</div>
         </Field>
 
-        <Field label="بيانات صفحة الغلاف ولوجو الكلية (اختياري — محفوظة تلقائياً)">
-          <div className="grid2">
+        <details className="cover-box" style={{ marginBlock: 8 }}>
+          <summary>🎓 بيانات صفحة الغلاف ولوجو الكلية ({cover.student || cover.university ? 'محفوظة جاهزة ✓' : 'اختياري'})</summary>
+          <div className="grid2" style={{ marginTop: 10 }}>
             {([['student', 'اسم الطالب أو أسماء الجروب (بينهم فاصلة)'], ['university', 'الجامعة'], ['faculty', 'الكلية'], ['course', 'المادة'], ['professor', 'اسم الدكتور']] as const).map(([k, l]) =>
               <input key={k} placeholder={l} value={cover[k]} onChange={e => setCover(c => ({ ...c, [k]: e.target.value }))} />)}
           </div>
@@ -722,7 +705,40 @@ function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void
             <LogoInput value={logo} onChange={setLogo} />
             <label className="toggle small" style={{ justifyContent: 'flex-start', textAlign: 'start' }}><input type="checkbox" checked={rememberProfile} onChange={e => setRememberProfile(e.target.checked)} /> 💾 احفظ بياناتي ولوجو الكلية لكل بحث وعرض جاي</label>
           </div>
-        </Field>
+        </details>
+
+        <details className="cover-box" style={{ marginBlock: 8 }}>
+          <summary>⚙️ إعدادات أكاديمية متقدمة (المستوى · المراجع · العناوين الإلزامية)</summary>
+          <div style={{ display: 'grid', gap: 12, marginTop: 10 }}>
+            <Field label="المستوى الدراسي">
+              <Chips value={o.level} onChange={v => set('level', v)} options={[['Undergraduate (years 1–2)', 'سنة أولى/تانية'], ['Undergraduate (years 3–5)', 'سنين متقدمة'], ['Internship / postgraduate', 'امتياز / دراسات عليا']]} />
+            </Field>
+
+            <Field label="نوع المصادر">
+              <Chips value={o.sourceMode} onChange={v => set('sourceMode', v)} options={[['scientific', 'علمية محكّمة', 'PubMed · Europe PMC'], ['general', 'بحث عام', 'OpenAlex'], ['none', 'بدون مراجع', 'معرفة أساسية']]} />
+            </Field>
+            {o.sourceMode !== 'none' && <>
+              <Field label="نظام المراجع"><Chips value={o.citationStyle} onChange={v => set('citationStyle', v)} options={[['APA', 'APA 7', '(Smith, 2024)'], ['Vancouver', 'Vancouver', '[1] بالترتيب'], ['Harvard', 'Harvard', 'Harvard style']]} /></Field>
+              <div className="row2">
+                <Field label="أقل عدد مراجع"><Chips value={o.minRefs} onChange={v => set('minRefs', v)} options={[[5, '5'], [10, '10'], [15, '15'], [20, '20']]} /></Field>
+                <Field label="حداثة المراجع"><Chips value={o.recentYears} onChange={v => set('recentYears', v)} options={[[5, 'آخر 5 سنين'], [10, 'آخر 10'], [0, 'أي وقت']]} /></Field>
+              </div>
+            </>}
+
+            <Field label="إضافات داخل البحث">
+              <Multi value={o.extras} onChange={v => set('extras', v)} options={[['abstract', 'Abstract'], ['tables', 'جداول'], ['diagrams', 'رسومات توضيحية متنوعة']]} />
+            </Field>
+
+            <div className="row2">
+              <Field label="العناوين الإلزامية (اختياري)" hint="سطر لكل عنوان بالترتيب المطلوب">
+                <textarea rows={2} dir="auto" value={headings} onChange={event => setHeadings(event.target.value)} placeholder="سيبها فاضية لو عايزني أقترحها" />
+              </Field>
+              <Field label="عدد نقاط الخاتمة" hint="٠ = تلقائي">
+                <Stepper value={o.conclusionPoints || 0} min={0} max={8} onChange={v => set('conclusionPoints', v)} unit="نقطة" />
+              </Field>
+            </div>
+          </div>
+        </details>
 
         <Field label="صور البحث والغلاف (ذكية ومرتبطة بعنوان البحث)" hint="الذكاء الاصطناعي بيحط صور طبية تلقائياً، وكمان بيرشّحلك عناوين تفتحها على Google Images أو المكتبة وترفعها فوراً.">
           <label className="toggle" style={{ justifyContent: 'flex-start', textAlign: 'start' }}><input type="checkbox" checked={o.webImages !== false} onChange={e => set('webImages', e.target.checked)} /> ✨ أضف صور طبية موثّقة تلقائياً جوه البحث (NIH Open-i + Wikimedia)</label>
@@ -911,8 +927,7 @@ function DeckForm({ initial,back, start, research, originId }: {initial?:Seed; o
     } else if (src === 'file') content = u.text;
     else if (src === 'text') content = text;
     if (content.length > HOMEWORK_LIMITS.deckContent) {
-      alert(`المحتوى أكبر من ${HOMEWORK_LIMITS.deckContent.toLocaleString('en')} حرف. اختار الجزء اللي عايز تعرضه.`);
-      return;
+      content = content.slice(0, HOMEWORK_LIMITS.deckContent);
     }
     if (src === 'file' && !confirmFileWarnings(u.files)) return;
     if (!topic.trim()) topic = (content.split('\n').find(l => l.trim().length > 3) || 'Presentation').replace(/^[-#\s]+/, '').slice(0, 120);
@@ -940,7 +955,14 @@ function DeckForm({ initial,back, start, research, originId }: {initial?:Seed; o
         <Field label="موضوع العرض"><textarea rows={2} value={o.topic} onChange={e => set('topic', e.target.value)} placeholder="مثال: Anterior cruciate ligament injury" autoFocus /></Field>
         <label className="toggle"><input type="checkbox" checked={o.withSources} onChange={e => set('withSources', e.target.checked)} /> ابنيه على مراجع علمية حقيقية (PubMed)</label>
       </>}
-      {src === 'file' && <Field label="ارفع المحاضرة أو البحث" hint="PDF · Word · PowerPoint · صورة"><Upload u={u} label="اختار ملف" /></Field>}
+      {src === 'file' && <Field label="ارفع المحاضرة أو البحث" hint={`PDF (حتى ${HOMEWORK_LIMITS.pdfPages} صفحة) · Word · PowerPoint · صورة`}>
+        <Upload u={u} label="اختار ملف" />
+        {u.text.length > HOMEWORK_LIMITS.deckContent && (
+          <p className="convert-note" style={{ marginTop: 6 }}>
+            ملحوظة: المحاضرة طويلة ({u.text.length.toLocaleString('en')} حرف) — هنبني العرض من أهم أول {HOMEWORK_LIMITS.deckContent.toLocaleString('en')} حرف تلقائيًا.
+          </p>
+        )}
+      </Field>}
       {src === 'text' && <Field label="الصق المحتوى"><textarea rows={6} value={text} onChange={e => setText(e.target.value)} placeholder="الصق هنا النص اللي عاوز تعمله عرض…" /></Field>}
       {src !== 'topic' && <Field label="عنوان العرض (اختياري)"><input value={o.topic} onChange={e => set('topic', e.target.value)} placeholder="لو سبته فاضي هختاره أنا" /></Field>}
       <div className="row2">

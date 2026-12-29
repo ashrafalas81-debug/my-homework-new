@@ -5,7 +5,7 @@ import { download, pdfWork } from '../files';
 import { readFile, toJpeg } from '../v6/readFile';
 import { validateProposal, type Proposal } from '../../shared/fileEdit';
 import { applyPdf, drawLayer, renderPage, suggestStyle } from './pdf';
-import { contextFor, manualPlan, readDocument, storage, type DocumentData, type Message, type Session } from './workspace';
+import { contextFor, ensurePdfPages, manualPlan, readDocument, storage, type DocumentData, type Message, type Session } from './workspace';
 import { replaceAllInOffice, replaceParts, type Placement } from './office';
 import './editor.css';
 
@@ -79,7 +79,7 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
       const converted = await pdfWork([file],'images','','',setBusy);
       file = new File([converted],file.name.replace(/\.[^.]+$/,'.pdf'),{type:'application/pdf'});
     }
-    const next = await readDocument(file, signal, setBusy);
+    const next = await readDocument(file, signal, setBusy, saved?.current ?? 1);
     if (signal.aborted) { await next.pdf?.close(); return; }
     const title = next.units.flat().find(text => text.trim())?.trim().slice(0,85);
     const introduction = title ? 'أول نص قريته «'+title+'». ' : 'الملف مصوّر. اختار الصفحة اللي أقرأها مع طلبك. ';
@@ -232,6 +232,10 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
     if (!doc || !message.trim() || locked) return;
     const request = message.trim();
     run('براجع طلبك…',async signal => {
+      if (doc.pdf) {
+        const nearby = [current, current - 1, current + 1, 1].filter(n => n >= 1 && n <= doc.units.length);
+        await ensurePdfPages(doc, nearby, signal);
+      }
       const evidence = attachment ? await readFile(attachment,setBusy,signal) : null;
       if (evidence && evidence.text.length > 12000) throw new Error('ارفع الجزء المطلوب من التعليمات فقط، لحد ١٢٠٠٠ حرف.');
       const preview = pdf && page ? await toJpeg(page.canvas,1200) : undefined;
@@ -298,7 +302,7 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
       <small>آخر جلسة بتتحفظ على الجهاز ده.</small>
     </section>}
     {doc && <>
-      <div className="ed-bar"><bdi>{doc.file.name}</bdi>{upload}
+      <div className="ed-bar"><bdi>{doc.file.name}</bdi> <small style={{opacity:0.7}}>({doc.units.length} {names[doc.format]} · {(doc.file.size / (1024 * 1024) >= 1 ? `${(doc.file.size / (1024 * 1024)).toFixed(1)} ميجا` : `${Math.max(1, Math.round(doc.file.size / 1024))} ك.ب`)})</small>{upload}
         {!!versions.length && <select aria-label="استرجاع إصدار" value="" disabled={locked||!!plan||!!batch.length} onChange={e=>{
           const file=versions[Number(e.target.value)];
           if(file) run('باسترجع النسخة…',signal=>load(file,signal,{file,previous:doc.file,current,messages:[...messages,assistant('استرجعت الإصدار.')] }));
@@ -379,7 +383,7 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
               {pdf && !picture && plan.action === 'add' && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
                   <input type="checkbox" style={{ width: 'auto' }} checked={!!style.mask} onChange={e => setStyle({ ...style, mask: e.target.checked })} />
-                  <span>⬜ خلفية بيضاء لتغطية النص القديم (Whiteout)</span>
+                  <span>خلفية بيضاء لتغطية النص القديم (Whiteout)</span>
                 </label>
               )}
             </>}

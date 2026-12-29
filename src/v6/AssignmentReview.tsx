@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { HOMEWORK_LIMITS } from '../../shared/v6Limits';
 import { download, extract } from '../files';
 import { readFile } from './readFile';
 import { Steps } from '../ui/Steps';
@@ -43,12 +44,13 @@ export function AssignmentReview({ onEdit }: { onEdit?: (file: File, request: st
         if (read.warnings.length) setError('راجع النص المقروء من التعليمات وعدّل أي سطر ناقص.');
         return;
       }
-      const input = await extract(file, 'instructions', false, setBusy, new AbortController().signal, 50);
-      if (input.text.length > 32000) throw new Error('النص أطول من حد المراجعة (32000 حرف). اختار ملف أقصر.');
+      const input = await extract(file, 'instructions', false, setBusy, new AbortController().signal, HOMEWORK_LIMITS.pdfPages);
+      const clipped = input.text.length > 32000;
+      const text = clipped ? input.text.slice(0, 32000) : input.text;
       setNames(previous => ({ ...previous, draft: file.name }));
       setDraftFile(file);
-      setDraft(input.text);
-      setWarnings(input.warnings);
+      setDraft(text);
+      setWarnings(clipped ? [...input.warnings, `الملف طويل (${input.text.length.toLocaleString('en')} حرف) — هيتم مراجعة أول 32,000 حرف.`] : input.warnings);
     } catch (e) {
       setError((e as Error)?.message || 'مقدرناش نقرا الملف كامل. لو هو سكانر أو ملف طويل، الصق النص المطلوب للمراجعة.');
     } finally { setBusy(''); }
@@ -137,13 +139,19 @@ export function AssignmentReview({ onEdit }: { onEdit?: (file: File, request: st
       {step === 1 && <>
         <legend>ارفع الشغل اللي عملته</legend>
         {picker('draft', 'اختار ملف شغلك')}
-        {names.draft && <p dir="auto">{names.draft}</p>}
+        {names.draft && (
+          <p className="guided-summary" style={{ justifyContent: 'flex-start', gap: 6 }}>
+            <span>✅</span>
+            <bdi>{names.draft}</bdi>
+            {draftFile && <small style={{ opacity: 0.72 }}>· {(draftFile.size >= 1024 * 1024 ? `${(draftFile.size / (1024 * 1024)).toFixed(1)} ميجا` : `${Math.max(1, Math.round(draftFile.size / 1024))} ك.ب`)} · {draft.length.toLocaleString('en')} حرف</small>}
+          </p>
+        )}
         <button type="button" className="primary" disabled={draft.trim().length < 10} onClick={() => void review()}>قارن الشغل بالتعليمات</button>
       </>}
     </fieldset>
-    {warnings.length > 0 && step > 0 && <p className="convert-note">المراجعة تخص الأجزاء اللي قدرنا نقراها من الملف.</p>}
+    {warnings.length > 0 && step > 0 && <p className="convert-note">{warnings.join(' · ')}</p>}
     {busy && <p role="status">{busy}</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p className="convert-error" role="alert">{error}</p>}
     {step === 2 && result && <>
       <p className="guided-summary"><bdi>{names.draft}</bdi> <button type="button" onClick={() => setStep(1)}>تغيير الملف</button></p>
       {result.length > 0 && (

@@ -5,7 +5,7 @@ import { conversionLimits } from '../convert/options';
 import { openOffice, type Office, type Unit } from './office';
 
 export type DocumentData = {
-  format: Format; file: File; units: Unit[]; office?: Office; pdf?: ReadPdf;
+  format: Format; file: File; units: Unit[]; office?: Office; pdf?: ReadPdf; loadedPages?: Set<number>;
 };
 export type Message = { user: boolean; text: string };
 export type Session = { versions?: File[]; draft?: string; file: File; previous?: File; messages: Message[]; current: number };
@@ -13,25 +13,40 @@ export const storage = openDB('homework-file-editor', 1, {
   upgrade(db) { db.createObjectStore('workspace'); },
 });
 
-export async function readDocument(file: File, signal: AbortSignal, progress: (s: string) => void): Promise<DocumentData> {
+export async function ensurePdfPages(doc: DocumentData, pageNumbers: number[], signal?: AbortSignal): Promise<void> {
+  if (!doc.pdf) return;
+  if (!doc.loadedPages) doc.loadedPages = new Set();
+  for (const num of pageNumbers) {
+    if (num < 1 || num > doc.units.length || doc.loadedPages.has(num)) continue;
+    signal?.throwIfAborted();
+    const page = await doc.pdf.document.getPage(num);
+    try {
+      const content = await page.getTextContent();
+      doc.units[num - 1] = [content.items.map(item => 'str' in item ? item.str : '').join(' ').trim()];
+      doc.loadedPages.add(num);
+    } finally {
+      page.cleanup();
+    }
+  }
+}
+
+export async function readDocument(file: File, signal: AbortSignal, progress: (s: string) => void, initialPage = 1): Promise<DocumentData> {
   const format = file.name.split('.').pop()?.toLowerCase() as Format;
   if (!['pdf','docx','pptx','txt','md'].includes(format)) throw new Error('اختار PDF أو DOCX أو PPTX أو TXT أو MD.');
   const max = format === 'pdf' ? conversionLimits.pdf.bytes : conversionLimits.premium.bytes;
   if (!file.size || file.size > max) throw new Error('اختار ملف حجمه لحد '+max/1024**2+' ميجا.');
   if (format === 'pdf') {
+    progress('بفتح ملف الـ PDF…');
     const pdf = await openPdf(file, signal);
-    const units: Unit[] = [];
     try {
-      if (pdf.document.numPages > 300) throw new Error('اختار ملف لحد ٣٠٠ صفحة.');
-      for (let i = 1; i <= pdf.document.numPages; i++) {
-        signal.throwIfAborted();
-        progress('بقرأ صفحة '+i+' من '+pdf.document.numPages);
-        const page = await pdf.document.getPage(i);
-        const content = await page.getTextContent();
-        units.push([content.items.map(item => 'str' in item ? item.str : '').join(' ').trim()]);
-        page.cleanup();
-      }
-      return { format, file, pdf, units };
+      const total = pdf.document.numPages;
+      if (total > 300) throw new Error('اختار ملف لحد ٣٠٠ صفحة.');
+      const units: Unit[] = Array.from({ length: total }, () => ['']);
+      const doc: DocumentData = { format, file, pdf, units, loadedPages: new Set() };
+      const target = Math.min(Math.max(1, initialPage), total);
+      progress(`بجهّز صفحة ${target} من ${total}…`);
+      await ensurePdfPages(doc, [target], signal);
+      return doc;
     } catch (error) {
       await pdf.close();
       throw error;

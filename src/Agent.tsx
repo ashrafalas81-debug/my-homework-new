@@ -321,7 +321,7 @@ export default function Agent({
       return;
     }
     suggest([]);
-    say("وصلني " + list.map((f) => f.name).join("، ") + ". تحب نعمل إيه؟");
+    say(`وصلني ملف «${list.map((f) => f.name).join("، ")}» — تحب نعمل إيه؟`);
   }
   function result(blob: Blob, name: string, detail: string) {
     const file = new File([blob], name, { type: blob.type });
@@ -907,6 +907,9 @@ export default function Agent({
             {files.map((f, i) => (
               <span key={i}>
                 <bdi>{f.name}</bdi>
+                <small style={{ opacity: 0.72, marginInlineStart: 4 }}>
+                  ({f.size >= 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} ميجا` : `${Math.max(1, Math.round(f.size / 1024))} ك.ب`})
+                </small>
                 {i > 0 && (
                   <button
                     disabled={!!busy}
@@ -997,7 +1000,7 @@ export default function Agent({
                 ? "اطلب تعديل على المشروع…"
                 : pending || setup
                   ? "اكتب ردك…"
-                  : "اكتب طلبك للوكيل (مثال: بحث 8 صفحات عن Trigger Points) أو ارفع ملف من +"
+                  : "اكتب طلبك للوكيل (مثال: بحث 8 صفحات عن موضوعك) أو ارفع ملف من +"
             }
             value={text}
             onPaste={(e) => {

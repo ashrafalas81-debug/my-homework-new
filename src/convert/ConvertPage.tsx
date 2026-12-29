@@ -9,6 +9,8 @@ const legacy: Record<Conversion, string> = {
   'premium-pdf': 'docx, txt, md', 'pdf-to-word': 'pdf',
   'pdf-to-powerpoint': 'pdf', 'powerpoint-to-file': 'pptx',
 };
+const formatSize = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} ميجا` : `${Math.max(1, Math.round(bytes / 1024))} ك.ب`;
 
 export default function ConvertPage({ initial,tool, generate, go, onEdit }: {initial?:File; tool?: Conversion; generate: boolean; go: (path: string) => void; onEdit?: (file: File) => void }) {
   const [step, setStep] = useState(0);
@@ -143,9 +145,9 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
             const supported = Object.hasOwn(outputs, type);
             const bytes = type === 'pdf' ? conversionLimits.pdf.bytes : conversionLimits.premium.bytes;
             const message = !supported ? 'الصيغ المتاحة PDF وPowerPoint وWord وTXT وMarkdown والصور JPG/PNG/WebP.' : (!picked.size || picked.size > bytes) ? 'اختار ملف فيه محتوى بحجم لحد ' + bytes / 1048576 + ' ميجا.' : '';
-            setImageFiles([]); setPdfFiles([]); setFile(message ? null : picked); setError(message);
+            setImageFiles([]); setPdfFiles([]); setFile(message ? null : picked); setFirst('1'); setLast(''); setError(message);
           }} /></label>
-          <small>{isImages ? `تم اختيار ${imageFiles.length} ${imageFiles.length === 1 ? 'صورة' : 'صور'} (تقدر تضيف صور تانية أو تحوّلها مباشرة لـ PDF أو PowerPoint)` : isMultiPdf ? `تم اختيار ${pdfFiles.length} ملفات PDF للدمج بالترتيب (تقدر تضيف ملفات تانية أو تدمجهم فورًا)` : file ? <bdi>{file.name}</bdi> : (tool ? 'النوع المقترح ' + legacy[tool] : 'PDF حتى 60 ميجا (ملف واحد أو عدة ملفات للدمج) · صور حتى 50 صورة · PPTX وDOCX وTXT وMD حتى 50 ميجا')}</small>
+          <small>{isImages ? `تم اختيار ${imageFiles.length} ${imageFiles.length === 1 ? 'صورة' : 'صور'} (${formatSize(imageFiles.reduce((s, f) => s + f.size, 0))})` : isMultiPdf ? `تم اختيار ${pdfFiles.length} ملفات PDF للدمج بالترتيب (${formatSize(pdfFiles.reduce((s, f) => s + f.size, 0))})` : file ? <><bdi>{file.name}</bdi> · {formatSize(file.size)}{totalPages > 0 ? ` · ${totalPages} صفحة` : ''}</> : (tool ? 'النوع المقترح ' + legacy[tool] : 'PDF حتى 60 ميجا (ملف واحد أو عدة ملفات للدمج) · صور حتى 50 صورة · PPTX وDOCX وTXT وMD حتى 50 ميجا')}</small>
           {isImages && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
             {imageFiles.map((im, idx) => <span key={idx} className="file-chip">🖼️ {im.name.slice(0, 24)} <button type="button" onClick={() => setImageFiles(old => old.filter((_, j) => j !== idx))}>×</button></span>)}
           </div>}
@@ -157,7 +159,7 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
           <button className="primary" disabled={mode === 'file' ? (!file && !isImages && !isMultiPdf) : !text.trim()} onClick={() => {
             if(mode==='text'&&invalid){setError('الحد 100000 كلمة أو 800000 حرف.');return}
-            setFormat(isMultiPdf ? 'pdf-merge' : undefined); setFirst('1'); setLast(''); setError(''); setStep(1);
+            setFormat(isMultiPdf ? 'pdf-merge' : undefined); setError(''); setStep(1);
           }}>{isMultiPdf ? '📑 دمج ملفات PDF' : '🔄 تحويل لصيغة تانية'}</button>
           {mode === 'file' && file && onEdit && (
             <button type="button" className="ghost" onClick={() => onEdit(file)}>✏️ تعديل نصي مع حفظ التصميم</button>
@@ -167,7 +169,7 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
       {!generate && step === 1 && <>
         <h2>تحوّله لإيه؟</h2>
         {mode==='text'&&choosePart}
-        {totalPages>0&&<p>{totalPages} صفحة · التحويل على دفعات تلقائية للملفات الكبيرة.</p>}
+        {totalPages>0&&<p>{totalPages} صفحة{file ? ` · ${formatSize(file.size)}` : ''} · التحويل على دفعات تلقائية للملفات الكبيرة.</p>}
         {totalPages>500&&<div className="convert-list">
           <small>اختار نطاق للتنزيل، وبعد حفظه ارجع للنطاق التالي.</small>
           {Array.from({length:Math.ceil(totalPages/500)},(_,i)=>{
@@ -176,7 +178,7 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
           })}
         </div>}
         <div className="convert-list">{choices.map(choice =>
-          <button className="convert-option" key={choice} aria-pressed={format === choice} onClick={() => { setFormat(choice); setFirst('1'); setLast(''); setError(''); }}>
+          <button className="convert-option" key={choice} aria-pressed={format === choice} onClick={() => { setFormat(choice); setError(''); }}>
             <strong>{formats[choice][0]}</strong><span>{choice==='pptx'&&['txt','md'].includes(ext)?'شرائح نصية قابلة للتعديل بألوان من اختيارك':isImages&&choice==='pdf'?'دمج الصور في ملف PDF واحد بجودة عالية':formats[choice][1]}</span>
           </button>
         )}</div>
@@ -195,12 +197,12 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
       </>}
       {step === 2 && (result ? <>
         <h2>الملف جاهز</h2>
-        <p><bdi>{result.name}</bdi> · {result.detail}</p>
+        <p><bdi>{result.name}</bdi> · {result.detail} · {formatSize(result.blob.size)}</p>
         <button className="primary" onClick={() => download(result.blob, result.name)}>نزّل الملف</button>
-        {onEdit && /\.(pdf|docx|pptx|txt|md)$/i.test(result.name) && (
+        {onEdit && /\.(pdf|docx|pptx|txt|md)$/i.test(result.name) && format !== 'word-image' && !(format === 'pptx' && ext === 'pdf') && (
           <button className="ghost" onClick={() => onEdit(new File([result.blob], result.name, { type: result.blob.type }))}>✏️ عدّل الناتج نصيًا</button>
         )}
-        <button className="ghost" onClick={() => { setFirst('1'); setLast(''); setError(''); setStep(1); }}>{range||totalPages>500?'اختار الجزء التالي أو صيغة تانية':'اختار صيغة تانية'}</button>
+        <button className="ghost" onClick={() => { setError(''); setStep(1); }}>{range||totalPages>500?'اختار الجزء التالي أو صيغة تانية':'اختار صيغة تانية'}</button>
       </> : <div className="convert-progress"><p role="status">{progress}</p><button className="ghost" onClick={() => active.current?.abort()}>إلغاء</button></div>)}
       {error && <p className="convert-error" role="alert">{error}</p>}
     </section>
