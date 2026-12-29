@@ -8,7 +8,7 @@ const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 const xmlSpace = 'http://www.w3.org/XML/1998/namespace';
 const groupSize = 16;
 
-export type Placement = { top: number; size: number; color: string };
+export type Placement = { top: number; size: number; color: string; mask?: boolean };
 export type Unit = string[];
 export type Office = {
   units: Unit[];

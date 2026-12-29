@@ -62,7 +62,7 @@ export const Section = z.object({
   ),
   tables: z.array(Table),
   diagram: z.object({
-    kind: z.enum(['flow', 'cycle', 'hierarchy']),
+    kind: z.enum(['flow', 'cycle', 'hierarchy', 'timeline', 'comparison', 'cards']),
     title: str,
     nodes: z.array(str),
   }).strict().nullable().default(null),

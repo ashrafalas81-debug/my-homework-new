@@ -12,7 +12,6 @@ export const names: Record<Task, string> = {
   coach: "تدريب على العرض",
   quality: "فحص سريع",
   review: "راجع شغلي",
-  lab: "تقرير معمل",
   clarify: "خيارات تانية",
 };
 export type Entry = { me?: boolean; text: string; body?: ReactNode };

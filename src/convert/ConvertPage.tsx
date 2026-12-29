@@ -95,10 +95,12 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
         </select></label>}
         {format && <>
           <label>الصق المحتوى<textarea rows={9} dir="auto" value={text} onChange={e=>{setText(e.target.value);setSection(undefined)}} /></label>
-          <small>{words} / 100000 كلمة · {text.length} / 800000 حرف</small>
-          <small>Word حتى 100 ألف كلمة · PDF كل 200 صفحة · PowerPoint كل 200 شريحة. الأجزاء المتعددة بتتنزّل في ZIP مرتب.</small>
+          <div style={{ display: 'grid', gap: 4, marginBlock: '6px 12px' }}>
+            <small>{words} / 100000 كلمة · {text.length} / 800000 حرف</small>
+            <small>Word حتى 100 ألف كلمة · PDF كل 200 صفحة · PowerPoint كل 200 شريحة. الأجزاء المتعددة بتتنزّل في ZIP مرتب.</small>
+          </div>
           {choosePart}
-          <button className="primary" disabled={invalid||!words} onClick={run}>إنشاء الملف</button>
+          <button className="primary" style={{ marginTop: 6 }} disabled={invalid||!words} onClick={run}>إنشاء الملف</button>
         </>}
       </>}
       {!generate && step === 0 && <>
@@ -109,8 +111,9 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
         </div>
         {mode === 'file' ? <>
           <label className="upload-btn guided-upload">اختار ملف أو صور<input type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.jpg,.jpeg,.png,.webp" onChange={e => {
-            const list = Array.from(e.currentTarget.files || []);
-            e.currentTarget.value = '';
+            const input = e.currentTarget;
+            const list = Array.from(input.files || []);
+            try { input.value = ''; } catch {}
             if (!list.length) return;
             const allImages = list.every(f => /\.(jpe?g|png|webp)$/i.test(f.name));
             if (allImages) {
@@ -173,15 +176,15 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
           })}
         </div>}
         <div className="convert-list">{choices.map(choice =>
-          <button className="convert-option" key={choice} aria-pressed={format === choice} onClick={() => { setFormat(choice); setError(''); }}>
+          <button className="convert-option" key={choice} aria-pressed={format === choice} onClick={() => { setFormat(choice); setFirst('1'); setLast(''); setError(''); }}>
             <strong>{formats[choice][0]}</strong><span>{choice==='pptx'&&['txt','md'].includes(ext)?'شرائح نصية قابلة للتعديل بألوان من اختيارك':isImages&&choice==='pdf'?'دمج الصور في ملف PDF واحد بجودة عالية':formats[choice][1]}</span>
           </button>
         )}</div>
         {(format === 'pdf' && !isImages || (format === 'pptx' && ['txt', 'md'].includes(ext))) && <label>التصميم والألوان<select value={palette} onChange={e => setPalette(e.target.value as Palette)}>
           {Object.entries(palettes).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
         </select></label>}
-        {(ext === 'pdf' || (ext==='pptx' && (format==='png'||format==='jpg'))) && format && <details className="cover-box" open={format === 'pdf-extract'}>
-          <summary>اختيار صفحات محددة</summary>
+        {(ext === 'pdf' || (ext==='pptx' && (format==='png'||format==='jpg'))) && format && !['pdf-rotate', 'pdf-number'].includes(format) && <details className="cover-box" open={format === 'pdf-extract' || format === 'pdf-remove'}>
+          <summary>{format === 'pdf-remove' ? 'اختار الصفحات اللي عايز تحذفها' : 'اختيار صفحات محددة'}</summary>
           <p>الحد {ext==='pptx'?'٣٠٠ شريحة محليًا للعروض البسيطة':'٥٠٠ صفحة في المرة مع تقسيم تلقائي'}.</p>
           <div className="convert-fields">
             <label>من صفحة<input type="number" min={1} value={first} onChange={e => setFirst(e.target.value)} /></label>
@@ -197,7 +200,7 @@ export default function ConvertPage({ initial,tool, generate, go, onEdit }: {ini
         {onEdit && /\.(pdf|docx|pptx|txt|md)$/i.test(result.name) && (
           <button className="ghost" onClick={() => onEdit(new File([result.blob], result.name, { type: result.blob.type }))}>✏️ عدّل الناتج نصيًا</button>
         )}
-        <button className="ghost" onClick={() => setStep(1)}>{range||totalPages>500?'اختار الجزء التالي أو صيغة تانية':'اختار صيغة تانية'}</button>
+        <button className="ghost" onClick={() => { setFirst('1'); setLast(''); setError(''); setStep(1); }}>{range||totalPages>500?'اختار الجزء التالي أو صيغة تانية':'اختار صيغة تانية'}</button>
       </> : <div className="convert-progress"><p role="status">{progress}</p><button className="ghost" onClick={() => active.current?.abort()}>إلغاء</button></div>)}
       {error && <p className="convert-error" role="alert">{error}</p>}
     </section>

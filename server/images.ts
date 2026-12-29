@@ -16,12 +16,13 @@ export type SlideImage = {
   title: string;
 };
 
-const UA = 'MIAHomeworkStudio/2.0 (educational slide builder; contact via Medical Intelligence Academy)';
+export const IMAGE_UA = 'MIAHomeworkStudio/2.0 (educational slide builder; contact via Medical Intelligence Academy)';
+const UA = IMAGE_UA;
 const ALLOWED = /^(public domain|pd|cc0|no restrictions|cc[ -]?by(?:[ -]?sa)?(?:[ -]?\d(?:\.\d)?)?)/i;
 const UNSAFE = /\b(autopsy|cadaver|corpse|dissection|gore|nsfw|nude|naked|genital|dead body|execution|wound)\b/i;
 // Words that narrow Commons full-text search too much (verified live: long queries return 0–5 files).
 // Verified live: event photos of people, quizzes with blank labels and off-topic images slipped through.
-const OFF_TOPIC = /\b(quiz|blank|unlabel+ed|worksheet|conference|congress|demonstrating|symposium|portrait|selfie|poster|award|ceremony|chouette|webinar|flyer|flyers|box ad|advertisement|meetup|banner|brochure|screenshot|tweet|facebook|instagram|badge)\b|\d{4}-\d{2}-\d{2}/i;
+const OFF_TOPIC = /\b(quiz|blank|unlabel+ed|worksheet|conference|congress|demonstrating|symposium|portrait|selfie|poster|award|ceremony|chouette|webinar|flyer|flyers|box ad|advertisement|meetup|banner|brochure|screenshot|tweet|facebook|instagram|badge|pub|tavern|pond|hotel|restaurant|locomotive|railway|pistol|rifle|gun|revolver|firearm|weapon|beach|palm|sunset)\b|\d{4}-\d{2}-\d{2}/i;
 const NON_ENGLISH_FILE = /(?:[-_ (])(tr|es|de|fr|it|pt|ru|pl|nl|ca|el|gr|ar|ja|zh|ko|sv|fi|hu|cs|ro|uk|id|he|fa|vi|th|da|no|bg|sr|hr|sk|sl|et|lv|lt)(?:[-_ ).]|\.[a-z]+$)/i;
 const NON_ENGLISH_CHARS = /[\u0370-\u03FF\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFFğışçöüİĞŞÇÖÜ]/;
 const GENERIC = /\b(diagram|illustration|illustrated|anatomy|anatomical|image|picture|schematic|figure|drawing|overview|labelled|labeled|medical|of|the|and|with)\b/gi;
@@ -67,7 +68,8 @@ export function pickCandidates(json: any, query: string, exclude: string[] = [])
     if (!words.length) continue;
     const tokens = new Set(hay.split(/[^\p{L}\p{N}]+/u));
     const matched = words.filter(w2 => tokens.has(w2)).length;
-    if (matched < Math.ceil(words.length / 2)) continue; // at least half the topic words (verified live: 10/12 relevant, 0 off-topic)
+    const minMatch = words.length <= 2 ? words.length : Math.ceil(words.length / 2);
+    if (matched < minMatch) continue; // require all words on 1–2 word queries so "Trigger Pond" never matches "Trigger Point"
     let score = matched * 3;
     if (/diagram|illustration|anatomy|schematic|gray|openstax|blausen|servier|figure/i.test(hay)) score += 4;
     if (/\.svg$/i.test(title)) score += 2;
@@ -158,35 +160,9 @@ export async function findSlideImage(query: string, request: typeof fetch = fetc
       };
     } catch { /* try the next candidate */ }
   }
-  // Fallback: search Openverse (CC/PD photos & diagrams) when Wikimedia Commons has no suitable match.
-  try {
-    const baseQ = core || q;
-    let ovItems = await openverse(baseQ, request);
-    const shortQ = baseQ.split(' ').slice(0, 2).join(' ');
-    if (!ovItems.length && shortQ.length >= 3 && shortQ !== baseQ) {
-      ovItems = await openverse(shortQ, request);
-    }
-    for (const item of ovItems.slice(0, 4)) {
-      if (!item.full || exclude.includes(item.title) || OFF_TOPIC.test(item.title)) continue;
-      if (item.width && item.height) {
-        const ratio = item.width / item.height;
-        if (Math.max(item.width, item.height) < 400 || ratio > 3.2 || ratio < 0.3) continue;
-      }
-      try {
-        const data = await fetchGalleryImage(item.full, request);
-        if (!/^data:image\/(jpeg|png|gif|webp);base64,/.test(data)) continue;
-        return {
-          data,
-          width: item.width || 800,
-          height: item.height || 600,
-          attribution: item.credit,
-          sourceUrl: item.page || item.full,
-          license: item.license,
-          title: item.title || q,
-        };
-      } catch { /* try next Openverse candidate */ }
-    }
-  } catch { /* Openverse unavailable; leave slide without image */ }
+  // Never fall back to unvetted general Flickr/Openverse photos during automatic placement
+  // (e.g. a beach photo titled "What is your Trigger Point to see the world differently?").
+  // Only peer-reviewed NIH Open-i (PubMed Central) and Wikimedia Commons are allowed automatically.
   return null;
 }
 
@@ -195,7 +171,7 @@ export async function findSlideImage(query: string, request: typeof fetch = fetc
 
 export type GalleryItem = { thumb: string; full: string; title: string; credit: string; license: string; source: 'Wikimedia' | 'NIH Open-i' | 'Openverse'; page: string; width: number; height: number };
 
-const IMAGE_HOSTS = /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|openi\.nlm\.nih\.gov|api\.openverse\.org|api\.openverse\.engineering|live\.staticflickr\.com|farm\d+\.staticflickr\.com)\//;
+export const IMAGE_HOSTS = /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|openi\.nlm\.nih\.gov|api\.openverse\.org|api\.openverse\.engineering|live\.staticflickr\.com|farm\d+\.staticflickr\.com)\//;
 
 /** Official NIH Open-i (PubMed Central open-access biomedical images: X-rays, MRIs, anatomy, rehab figures). */
 async function openi(query: string, request: typeof fetch): Promise<GalleryItem[]> {
@@ -250,21 +226,19 @@ export async function searchGallery(query: string, request: typeof fetch = fetch
   if (q.length < 2) return [];
   const core = q.replace(GENERIC, ' ').replace(/\s+/g, ' ').trim() || q;
   const runSearch = async (term: string) => {
-    const [wiki, nih, ov] = await Promise.all([
+    const [wiki, nih] = await Promise.all([
       commons(term + ' filetype:bitmap|drawing', request, term).catch(() => [] as Candidate[]),
       openi(term, request).catch(() => [] as GalleryItem[]),
-      openverse(term, request).catch(() => [] as GalleryItem[]),
     ]);
-    const w: GalleryItem[] = wiki.slice(0, 8).map(c => ({
+    const w: GalleryItem[] = wiki.slice(0, 10).map(c => ({
       thumb: c.thumb.replace(/\/\d+px-/, '/500px-'), full: c.thumb, title: c.title,
       credit: `${c.title.replace(/\.[a-z]+$/i, '')} — ${c.artist}, ${c.license}, via Wikimedia Commons`.slice(0, 180),
       license: c.license, source: 'Wikimedia', page: c.url, width: c.width, height: c.height,
     }));
     const merged: GalleryItem[] = [];
-    for (let i = 0; merged.length < 18 && (i < w.length || i < nih.length || i < ov.length); i++) {
-      if (w[i]) merged.push(w[i]);
+    for (let i = 0; merged.length < 18 && (i < w.length || i < nih.length); i++) {
       if (nih[i]) merged.push(nih[i]);
-      if (ov[i]) merged.push(ov[i]);
+      if (w[i]) merged.push(w[i]);
     }
     return merged;
   };

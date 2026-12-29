@@ -10,7 +10,6 @@ export const tasks = [
   "refs",
   "coach",
   "pdf",
-  "lab",
   "clarify",
 ] as const;
 export type Task = (typeof tasks)[number];
@@ -56,7 +55,6 @@ export function local(s: string): Task | undefined {
     return "deck";
   if (/حول|تحويل|convert|\b(pdf|pptx?|word|docx)\s*(to|ل|إلى|الى|→)/.test(t))
     return "convert";
-  if (/تقرير معمل|lab report/.test(t)) return "lab";
   if (
     /عرض|بوربوينت|باور|برزنتيشن|شريح|شرائح|شرايح|powerpoint|slides?|presentation/.test(
       t,

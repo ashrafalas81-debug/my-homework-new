@@ -11,7 +11,7 @@ import { download, filename } from './files';
 import { api } from './store';
 import { deleteProject, listProjects, saveProject } from './v6/db';
 import { researchPdf, researchWord } from './v6/docExport';
-import { applyStyle, handleMessage, redraw, referenceList, runDeck, runResearch, themeOf, wordsIn, type Ctx } from './v6/engine';
+import { applyStyle, handleMessage, redraw, referenceList, researchImageQuery, runDeck, runResearch, themeOf, wordsIn, type Ctx } from './v6/engine';
 import { DEFAULT_STYLE, FONT_PAIRS, PALETTES, blankSlide, type SlideData } from './v6/templates';
 import { projectReferences, researchReview } from './v6/researchReview';
 import { readFile, toJpeg, type ReadResult } from './v6/readFile';
@@ -23,7 +23,7 @@ import { visualPlan } from './v6/visualPlan';
 import { DEFAULT_DOC_STYLE, DEFAULT_FORMAT, DOC_THEMES, parts, sectionLabel, type DocFormat, type DocStyle, type DocTheme } from './v6/docDesign';
 import { loadProfile, saveProfile } from './v6/profile';
 import { exportDeckPdf, exportPptx, slideDocument, W, H } from './v6/slides';
-import type { DeckOptions, Figure, Kind, Msg, ResearchOptions, V6Project } from './v6/types';
+import type { DeckOptions, Figure, Kind, Msg, ResearchOptions, ResearchOutputFormat, V6Project } from './v6/types';
 
 import { readView, viewPath, type View } from './routes';
 
@@ -105,7 +105,7 @@ function useProjects() {
 
 export default function App() {
   const store = useProjects();
-  const [seed,setSeed]=useState<Seed|File>();
+  const [seed,setSeed]=useState<Seed|File|{file:File;request:string}>();
   const [deckOrigin, setDeckOrigin] = useState<string>();
   const [view, setLocation] = useState(() => readView(window.location.pathname));
   const go = useCallback((path: string) => {
@@ -159,11 +159,60 @@ export default function App() {
     run(p.id, p.kind === 'deck' ? runDeck : runResearch);
   };
 
+  const launchDeckFromResearch = (src: V6Project, mode: 'premium' | 'standard' = 'premium') => {
+    const sections = (src.sections || []).filter(Boolean) as AcademicSection[];
+    if (!sections.length) {
+      setDeckOrigin(src.id);
+      setView({ name: 'form', kind: 'deck' });
+      return;
+    }
+    const content = sections.map(s => `## ${s.heading}\n` + [
+      ...s.paragraphs.map(x => x.text + (x.sourceIds.length ? ' [' + x.sourceIds.join(', ') + ']' : '')),
+      ...s.tables.map(t => [t.title, t.headers.join(' | '), ...t.rows.map(row => row.join(' | '))].join('\n')),
+    ].join('\n')).join('\n\n').slice(0, HOMEWORK_LIMITS.deckContent);
+    const carriedImages = [
+      ...sections.flatMap(s => (s as any).figure?.data ? [{ title: ((s as any).figure.caption || s.heading).slice(0, 90), src: (s as any).figure.data, credit: (s as any).figure.credit || '' }] : []),
+      ...(src.studentFigures || []).filter(f => f?.data).map(f => ({ title: (f.caption || src.title).slice(0, 90), src: f.data, credit: f.credit || '' })),
+    ].filter((im, idx, arr) => arr.findIndex(x => x.src === im.src) === idx).slice(0, HOMEWORK_LIMITS.deckImages);
+    const docTheme = src.docStyle?.theme || 'modern';
+    const deckStyleMap: Record<string, DeckOptions['style']> = {
+      white: 'white', clinical: 'clinical', academic: 'academic', elegant: 'emerald', modern: 'modern',
+    };
+    const slides = src.ro?.deckSlides || Math.min(HOMEWORK_LIMITS.deckSlides, Math.max(10, Math.round((src.ro?.pages || 8) * 1.4)));
+    const p = newProject('deck', src.title);
+    p.dk = {
+      topic: src.title,
+      content,
+      slides,
+      language: src.ro?.language || 'English',
+      style: deckStyleMap[docTheme] || 'modern',
+      imagery: 'mixed',
+      notes: true,
+      audience: 'Physical therapy and medical students',
+      withSources: false,
+      premium: mode === 'premium',
+      hybrid: mode === 'standard',
+      webImages: mode === 'premium',
+      ...(carriedImages.length ? { images: carriedImages } : {}),
+    };
+    p.sources = src.sources || [];
+    p.coverInfo = {
+      presenter: src.cover.student || '',
+      institution: [src.cover.university, src.cover.faculty, src.cover.professor].filter(Boolean).join(' · '),
+      date: src.cover.date || new Date().toLocaleDateString((src.ro?.language === 'Arabic') ? 'ar-EG' : 'en-GB', { month: 'long', year: 'numeric' }),
+      ...(src.logo ? { logo: src.logo } : {}),
+    };
+    if (src.logo) p.logo = src.logo;
+    p.style = { ...DEFAULT_STYLE };
+    p.messages = [{ id: uid(), role: 'user', at: now(), content: `عرض PowerPoint (${mode === 'premium' ? 'بريميوم بالصور' : 'عادي وسريع'}) من بحث: **${src.title}** · ${slides} شريحة` }];
+    start(p);
+  };
+
   const project = view.name === 'project' ? store.map.get(view.id) : undefined;
 
   return (
     <div className="app" dir="rtl">
-      <div hidden={view.name!=='home'}><Agent advanced={s=>{setSeed(s);setDeckOrigin(undefined);go(s instanceof File?'/convert':s.kind==='lab'?'/lab-report':s.kind==='deck'?'/powerpoint':'/research')}} go={path=>{setDeckOrigin(undefined);go(path)}} projects={store.map} stop={id=>jobs.current.get(id)?.abort()} change={(id,t)=>{
+      <div hidden={view.name!=='home'}><Agent advanced={s=>{setSeed(s);setDeckOrigin(undefined);go(s instanceof File?'/convert':s.kind==='deck'?'/powerpoint':'/research')}} go={path=>{setDeckOrigin(undefined);go(path)}} projects={store.map} stop={id=>jobs.current.get(id)?.abort()} change={(id,t)=>{
 store.update(id,p=>{p.messages=[...p.messages,{id:uid(),role:'user',content:t,at:now()}]})
 void run(id,async ctx=>{await handleMessage(ctx,t,null,[])})
 }} start={p=>{store.add(p);void run(p.id,p.kind==='deck'?runDeck:runResearch)}} create={newProject}/></div>
@@ -172,11 +221,11 @@ void run(id,async ctx=>{await handleMessage(ctx,t,null,[])})
         if (!existing) store.add(p);
         else if (JSON.stringify(existing) !== JSON.stringify(p)) store.add({ ...p, id: uid() });
       })} />}
-      {view.name === 'edit' && <Suspense fallback={<main className="convert-page">بفتح المحرر…</main>}><FileEditor seed={seed instanceof File ? { file: seed, request: '' } : undefined} onConvert={f => { setSeed(f); go('/convert'); }} back={() => go('/')} /></Suspense>}
+      {view.name === 'edit' && <Suspense fallback={<main className="convert-page">بفتح المحرر…</main>}><FileEditor seed={seed instanceof File ? { file: seed, request: '' } : seed && 'file' in seed ? seed : undefined} onConvert={f => { setSeed(f); go('/convert'); }} back={() => go('/')} /></Suspense>}
       {view.name === 'review' && <main className="convert-page review-page">
         <nav className="convert-nav"><a href="/" onClick={event => follow(event, () => go('/'))}>الرئيسية</a></nav>
         <header className="convert-heading"><h1>راجع شغلي قبل التسليم</h1><p>قارن المسودة بتعليمات الدكتور واعرف إيه اللي ناقص.</p></header>
-        <AssignmentReview />
+        <AssignmentReview onEdit={(file, request) => { setSeed({ file, request }); go('/edit'); }} />
       </main>}
       {(view.name === 'convert' || view.name === 'generate') && <Suspense fallback={<main className="convert-page" role="status">بفتح أداة التحويل…</main>}><ConvertPage initial={seed instanceof File?seed:undefined} tool={view.name === 'convert' ? view.tool : undefined} generate={view.name === 'generate'} go={go} onEdit={f => { setSeed(f); go('/edit'); }} /></Suspense>}
       {(view.name === 'missing' || (view.name === 'project' && !project)) && <main className="convert-page">
@@ -186,8 +235,8 @@ void run(id,async ctx=>{await handleMessage(ctx,t,null,[])})
         </>}
       </main>}
       {view.name === 'form' && (view.kind === 'deck'
-        ? <DeckForm initial={seed&&!(seed instanceof File)&&seed.kind==="deck"?seed:undefined} originId={deckOrigin} back={() => deckOrigin ? setView({ name: 'project', id: deckOrigin }) : setView({ name: 'home' })} research={[...store.map.values()].filter(p => p.kind !== 'deck' && p.sections?.some(Boolean))} start={start} />
-        : <ResearchForm initial={seed&&!(seed instanceof File)&&seed.kind===view.kind?seed:undefined} key={view.kind} kind={view.kind} back={() => go(view.kind === 'lab' ? '/research' : '/')} openLab={() => go('/lab-report')} start={start} />)}
+        ? <DeckForm initial={seed&&!(seed instanceof File)&&!('file' in seed)&&seed.kind==="deck"?seed:undefined} originId={deckOrigin} back={() => deckOrigin ? setView({ name: 'project', id: deckOrigin }) : setView({ name: 'home' })} research={[...store.map.values()].filter(p => p.kind !== 'deck' && p.sections?.some(Boolean))} start={start} />
+        : <ResearchForm initial={seed&&!(seed instanceof File)&&!('file' in seed)&&seed.kind==='research'?seed:undefined} key="research" back={() => go('/')} start={start} />)}
       {project && <Workspace key={project.id} p={project} back={() => setView({ name: 'home' })}
         busy={project.status === 'working'}
         stop={() => jobs.current.get(project.id)?.abort()}
@@ -204,7 +253,8 @@ void run(id,async ctx=>{await handleMessage(ctx,t,null,[])})
           });
         }}
         act={job => run(project.id, job)}
-        toDeck={() => { setDeckOrigin(project.id); setView({ name: 'form', kind: 'deck' }); }} />}
+        toDeck={mode => launchDeckFromResearch(project, mode)}
+        openDeckForm={() => { setDeckOrigin(project.id); setView({ name: 'form', kind: 'deck' }); }} />}
     </div>
   );
 }
@@ -212,12 +262,11 @@ void run(id,async ctx=>{await handleMessage(ctx,t,null,[])})
 /* ═════════════════════════ Home ═════════════════════════ */
 
 const PATHS: { kind: Kind; icon: string; title: string; desc: string; tags: string[] }[] = [
-  { kind: 'research', icon: '📚', title: 'بحث علمي أو Assignment', desc: 'بحث كامل بمراجع حقيقية متأكد منها من PubMed، بعدد الصفحات اللي تحدده.', tags: ['مراجع موثّقة', 'APA · Vancouver · Harvard', 'PDF + Word'] },
+  { kind: 'research', icon: '📚', title: 'بحث علمي أو Assignment', desc: 'بحث كامل بمراجع حقيقية متأكد منها من PubMed، بعدد الصفحات اللي تحدده.', tags: ['مراجع موثّقة', 'APA · Vancouver · Harvard', 'PDF + Word + PPTX'] },
   { kind: 'deck', icon: '🎞️', title: 'عرض PowerPoint', desc: 'عرض متصمم شريحة شريحة برسومات وأيقونات وصور طبية حقيقية.', tags: ['تصميم احترافي', 'ملاحظات المتحدث', 'PPTX + PDF'] },
-  { kind: 'lab', icon: '🧪', title: 'Lab Report', desc: 'تقرير معمل بالهيكل الأكاديمي الصحيح، مبني على نتايجك أنت.', tags: ['Aim → Conclusion', 'جداول النتايج', 'PDF + Word'] },
 ];
 
-const KIND_LABEL: Record<string, string> = { deck: 'عرض PowerPoint', lab: 'Lab Report', research: 'بحث' };
+const KIND_LABEL: Record<string, string> = { deck: 'عرض PowerPoint', research: 'بحث' };
 function when(iso: string) {
   const d = new Date(iso), days = Math.floor((Date.now() - d.getTime()) / 864e5);
   if (days < 1) return 'النهارده ' + d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' });
@@ -232,7 +281,7 @@ function backup(projects: V6Project[]) {
 async function readBackup(f: File): Promise<V6Project[]> {
   const j = JSON.parse(await f.text());
   const list = Array.isArray(j?.projects) ? j.projects : [];
-  const ok = list.filter((p: any) => p && typeof p.id === 'string' && ['research', 'lab', 'deck'].includes(p.kind) && Array.isArray(p.messages) && typeof p.title === 'string');
+  const ok = list.filter((p: any) => p && typeof p.id === 'string' && ['research', 'deck'].includes(p.kind) && Array.isArray(p.messages) && typeof p.title === 'string');
   if (!ok.length) throw new Error('الملف ده مش نسخة احتياطية من الأداة.');
   return ok.map((p: V6Project) => ({ ...p, status: p.status === 'working' ? 'error' : p.status, progress: '' }));
 }
@@ -251,7 +300,7 @@ function SavedFiles({ projects, go, remove, saveError, restore }: {
           {projects.map(p => (
             <div key={p.id} className="recent-item">
               <a href={viewPath({ name: 'project', id: p.id })} onClick={event => follow(event, () => go(viewPath({ name: 'project', id: p.id })))}>
-                <span>{p.kind === 'deck' ? '🎞️' : p.kind === 'lab' ? '🧪' : '📚'}</span>
+                <span>{p.kind === 'deck' ? '🎞️' : '📚'}</span>
                 <span className="r-title"><bdi dir="auto">{p.title}</bdi><small>{KIND_LABEL[p.kind]} · {when(p.updatedAt)}</small></span>
                 <span className={'pill ' + p.status}>{p.status === 'ready' ? 'جاهز' : p.status === 'working' ? 'شغال' : 'محتاج يكمل'}</span>
               </a>
@@ -389,11 +438,22 @@ function newProject(kind: Kind, title: string): V6Project {
 
 /* ═════════════════════════ Research / Lab form ═════════════════════════ */
 
-function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; openLab: () => void; kind: 'research' | 'lab'; back: () => void; start: (p: V6Project) => void }) {
-  const lab = kind === 'lab';
+const RESEARCH_OUTPUT_OPTIONS: { id: ResearchOutputFormat; label: string; hint: string }[] = [
+  { id: 'premium_pdf', label: '✨ PDF بريميوم', hint: 'تصميم كامل + صور + رسومات' },
+  { id: 'classic_pdf', label: '📄 PDF عادي', hint: 'نص خفيف ومباشر' },
+  { id: 'word', label: '📘 Word بريميوم', hint: 'غلاف + فهرس + صور + صناديق' },
+  { id: 'word_plain', label: '📝 Word عادي', hint: 'ملف Word بسيط للتعديل السريع' },
+  { id: 'pptx_premium', label: '🎞️ PowerPoint بريميوم', hint: 'شرائح بصور وملاحظات متحدث' },
+  { id: 'pptx_standard', label: '📊 PowerPoint عادي', hint: 'شرائح سريعة واقتصادية' },
+];
+
+function ResearchForm({ initial, back, start }: {initial?:Seed; back: () => void; start: (p: V6Project) => void }) {
   const [o, setO] = useState<ResearchOptions>({
-    path: kind, topic: initial?.title||'', sourceMode: 'scientific', pages: initial?.n||(lab ? 6 : 8), language: initial?.lang||'English', level: 'Undergraduate (years 3–5)',
-    citationStyle: 'APA', minRefs: lab ? 5 : 10, recentYears: 10, extras: lab ? ['tables'] : ['abstract', 'tables', 'diagrams'], instructions: initial?.notes||'', labData: '',
+    path: 'research', topic: initial?.title||'', sourceMode: 'scientific', pages: initial?.n||8, language: initial?.lang||'English', level: 'Undergraduate (years 3–5)',
+    citationStyle: 'APA', minRefs: 10, recentYears: 10, extras: ['abstract', 'tables', 'diagrams'], instructions: initial?.notes||'',
+    outputs: ['premium_pdf', 'word'],
+    webImages: true,
+    deckSlides: Math.min(HOMEWORK_LIMITS.deckSlides, Math.max(10, (initial?.n || 8) + 4)),
   });
   const [intake, setIntake] = useState<string[]>([]);
   const [message, setMessage] = useState('');
@@ -405,10 +465,15 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
   const [photos, setPhotos] = useState<Figure[]>([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState('');
-  async function addPhotos(files: File[]) {
+  const [aiSlots, setAiSlots] = useState<{ query: string; label: string; placement: string }[]>([]);
+  const [slotsBusy, setSlotsBusy] = useState(false);
+  const [slotsFor, setSlotsFor] = useState('');
+  const [gallery, setGallery] = useState<string | false>(false);
+  const [gallerySlotTitle, setGallerySlotTitle] = useState('');
+  async function addPhotos(files: File[], taggedCaption?: string) {
     if (!files.length) return;
-    if (photos.length + files.length > 3 || files.some(file => !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 1_500_000)) {
-      setPhotoError('اختار لحد ٣ صور JPG أو PNG أو WebP، كل صورة لحد ١٫٥ ميجا.');
+    if (photos.length + files.length > 8 || files.some(file => !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 1_500_000)) {
+      setPhotoError('اختار لحد ٨ صور JPG أو PNG أو WebP، كل صورة لحد ١٫٥ ميجا.');
       return;
     }
     setPhotoBusy(true); setPhotoError('');
@@ -424,7 +489,7 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
           context.fillStyle = '#fff';
           context.fillRect(0, 0, canvas.width, canvas.height);
           context.drawImage(image, 0, 0, canvas.width, canvas.height);
-          return { data: canvas.toDataURL('image/jpeg', 0.88), caption: file.name.replace(/\.[^.]+$/, '').slice(0, 150), credit: '', width: canvas.width, height: canvas.height };
+          return { data: canvas.toDataURL('image/jpeg', 0.88), caption: (taggedCaption || file.name.replace(/\.[^.]+$/, '')).slice(0, 150), credit: '', width: canvas.width, height: canvas.height };
         } finally { image.close(); }
       }));
       setPhotos(old => [...old, ...added]);
@@ -450,6 +515,36 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
   const hasReview = extracted.trim().length > 0;
   const [review, setReview] = useState<{ key: string; text: string }>();
   const brief = review?.key === sourceKey ? review.text : extracted;
+  const outputs: ResearchOutputFormat[] = o.outputs?.length ? o.outputs : ['premium_pdf', 'word'];
+  const wantsDeck = outputs.includes('pptx_premium') || outputs.includes('pptx_standard');
+  const toggleOutput = (id: ResearchOutputFormat) => {
+    setO(prev => {
+      const cur = prev.outputs?.length ? prev.outputs : ['premium_pdf', 'word'] as ResearchOutputFormat[];
+      const has = cur.includes(id);
+      if (has && cur.length === 1) return prev; // Keep at least one selected output.
+      return { ...prev, outputs: has ? cur.filter(x => x !== id) : [...cur, id] };
+    });
+  };
+  const fetchSlots = async () => {
+    const topic = o.topic.trim();
+    if (topic.length < 3) return;
+    setSlotsBusy(true);
+    try {
+      const r = await api('v6/deck/image-suggestions', {
+        topic: topic.slice(0, 350),
+        content: [o.instructions, brief, headings].filter(Boolean).join('\n').slice(0, 6000),
+        language: o.language,
+      }, AbortSignal.timeout(20000));
+      setAiSlots(r.suggestions || []);
+      setSlotsFor(topic);
+    } catch { /* non-blocking: student can still use direct Google links or upload */ }
+    finally { setSlotsBusy(false); }
+  };
+  useEffect(() => {
+    if (step === 1 && o.topic.trim().length >= 3 && slotsFor !== o.topic.trim() && !slotsBusy) {
+      void fetchSlots();
+    }
+  }, [step, o.topic]);
   const requestBrief = async (initial = false) => {
     const request = message.trim();
     if ((!initial && !request) || request.length > 4000 || intake.length >= 8 || briefBusy || u.busy) return;
@@ -458,7 +553,7 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
     if (document.length > HOMEWORK_LIMITS.instructions) { setBriefError('التعليمات أطول من الحد المتاح. اختار الأجزاء المطلوبة.'); return; }
     setBriefBusy(true); setBriefError('');
     try {
-      const { instructions: _instructions, labData: _labData, ...settings } = o;
+      const { instructions: _instructions, ...settings } = o;
       const result = await api('v6/research/brief', { messages: next, document, settings }, AbortSignal.timeout(25_000));
       setIntake(next); setMessage('');
       setBriefReply(result);
@@ -472,7 +567,7 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
       }));
       if (result.requiredHeadings.length && (!initial || !headings.trim())) setHeadings(result.requiredHeadings.join('\n'));
     } catch (error) {
-      setBriefError((error as Error).name === 'TimeoutError' ? 'مراجعة الشات أخدت وقت أطول من المتوقع. تقدر تحفظ التعديل يدويًا أو تعيد المحاولة.' : (error as Error).message);
+      setBriefError((error as Error).name === 'TimeoutError' ? 'مراجعة الشات أخدت وقت أطول من المتوقع. تقدر تنفّذ البحث مباشرة أو تعيد المحاولة.' : (error as Error).message);
     }
     finally { setBriefBusy(false); }
   };
@@ -484,174 +579,234 @@ function ResearchForm({ initial, kind, back, openLab, start }: {initial?:Seed; o
       alert(`اكتب لحد ${HOMEWORK_LIMITS.researchSections} عنوان مختلف، كل عنوان في سطر وبحد أقصى ٢٠٠ حرف.`);
       return;
     }
-    if (instructions.length > HOMEWORK_LIMITS.instructions || (o.labData?.length || 0) > HOMEWORK_LIMITS.labData) {
-      alert(`اختار الأجزاء المطلوبة بس. الحد ${HOMEWORK_LIMITS.instructions.toLocaleString('en')} حرف للتعليمات والمرفقات و${HOMEWORK_LIMITS.labData.toLocaleString('en')} حرف لبيانات المعمل.`);
+    if (instructions.length > HOMEWORK_LIMITS.instructions) {
+      alert(`اختار الأجزاء المطلوبة بس. الحد ${HOMEWORK_LIMITS.instructions.toLocaleString('en')} حرف للتعليمات والمرفقات.`);
       return;
     }
     if (!confirmFileWarnings(u.files)) return;
-    const p = newProject(kind, o.topic);
-    p.ro = { ...o, instructions, ...(requiredHeadings.length ? { requiredHeadings } : {}) };
+    const p = newProject('research', o.topic);
+    p.ro = { ...o, outputs, instructions, ...(requiredHeadings.length ? { requiredHeadings } : {}) };
     p.cover = cover;
     if (logo) p.logo = logo;
     if (rememberProfile && (cover.student || cover.university || cover.faculty || cover.professor || logo)) {
       saveProfile({ student: cover.student, university: cover.university, faculty: cover.faculty, course: cover.course, professor: cover.professor, logo });
     }
-    if (!lab) { p.coverImage = coverImage ?? null; p.docFormat = { ...DEFAULT_FORMAT, referencesPage: true }; }
+    p.coverImage = coverImage ?? null; p.docFormat = { ...DEFAULT_FORMAT, referencesPage: true };
     p.docStyle = { ...DEFAULT_DOC_STYLE, theme: docTheme };
     if (photos.length) p.studentFigures = photos;
-    p.messages = [{ id: uid(), role: 'user', at: now(), content: `${lab ? 'Lab report' : 'بحث'}: **${o.topic}**\n${o.pages} صفحة · ${o.language === 'Arabic' ? 'عربي' : 'English'} · ${o.sourceMode === 'none' ? 'بدون مراجع' : `${o.citationStyle} · ${o.minRefs}+ مرجع`}` }];
+    const outLabels = outputs.map(id => RESEARCH_OUTPUT_OPTIONS.find(x => x.id === id)?.label || id).join(' + ');
+    p.messages = [{ id: uid(), role: 'user', at: now(), content: `بحث: **${o.topic}**\n${o.pages} صفحة · ${o.language === 'Arabic' ? 'عربي' : 'English'} · ${o.sourceMode === 'none' ? 'بدون مراجع' : `${o.citationStyle} · ${o.minRefs}+ مرجع`}\nالصيغ: ${outLabels}` }];
     p.messages.push(...conversation);
     start(p);
   };
-  return (
-    <FormShell title={lab ? 'تقرير معمل' : 'بحث أو Assignment'} icon={lab ? '🧪' : '📚'} back={step > 0 ? () => setStep(step - 1) : back}
+  const baseTopicQuery = researchImageQuery(o.topic, '');
+  return (<>
+    <FormShell title="بحث أو Assignment" icon="📚" back={step > 0 ? () => setStep(step - 1) : back}
       submit={() => {
-        if (step === 2 && !lab) {
-          setStep(3); setConversation([]); setBriefReply(undefined);
+        if (step === 0) { setStep(1); }
+        else if (step === 1) {
+          setStep(2); setConversation([]); setBriefReply(undefined); setBriefError('');
           void requestBrief(true);
-        } else if (step >= 2) submit();
-        else setStep(step + 1);
+        } else {
+          submit();
+        }
       }}
-      disabled={(step === 3 && !!message.trim()) || o.topic.trim().length < 3 || (lab && !o.labData?.trim()) || u.busy || briefBusy || photoBusy || coverBusy || audioBusy || (step >= 1 && hasReview && reviewed !== sourceKey) || (step === 3 && !briefReply && !briefError)}
-      cta={step < 2 ? 'التالي' : lab ? 'ابدأ التقرير' : step === 2 ? 'راجع المطلوب مع الشات' : 'نفّذ البحث'}>
-      {!lab && step === 3 ? <p className="guided-summary">٤ من ٤ · تأكيد التنفيذ</p> : <Steps titles={['المطلوب', 'المرفقات', 'الإعدادات']} current={step} />}
+      disabled={(step === 2 && !!message.trim()) || o.topic.trim().length < 3 || u.busy || briefBusy || photoBusy || coverBusy || audioBusy || (step === 0 && hasReview && reviewed !== sourceKey) || (step === 2 && !briefReply && !briefError)}
+      cta={step === 0 ? 'التالي: الإعدادات والصيغ والصور' : step === 1 ? 'التالي: راجع ونفّذ' : 'نفّذ الآن'}>
+      <Steps titles={['المطلوب والتعليمات', 'الإعدادات والصور', 'المراجعة والتنفيذ']} current={step} />
       {step > 0 && <p className="guided-summary"><bdi>{o.topic}</bdi> <button type="button" onClick={() => setStep(0)}>تعديل</button></p>}
+
       {step === 0 && <>
-      {!lab && <Field label="قوالب طبية جاهزة (اختياري — بضغطة واحدة)">
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
-            setO(prev => ({ ...prev, assignment: true, pages: 6, instructions: 'Write a structured clinical Case Study: patient history, subjective/objective examination, clinical reasoning, differential diagnosis, evidence-based rehabilitation plan, and outcome measures.' }));
-            setHeadings('Patient Profile & Chief Complaint\nClinical Examination & Findings\nClinical Reasoning & Diagnosis\nEvidence-Based Intervention Plan\nOutcome Measures & Prognosis');
-          }}>🩺 Case Study إكلينيكي</button>
-          <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
-            setO(prev => ({ ...prev, assignment: true, pages: 4, instructions: 'Format as a professional Physiotherapy SOAP Note (Subjective, Objective, Assessment, Plan) with SMART goals and progression criteria.' }));
-            setHeadings('Subjective (S)\nObjective (O)\nAssessment (A)\nPlan & SMART Goals (P)');
-          }}>📋 SOAP Note علاج طبيعي</button>
-          <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
-            setO(prev => ({ ...prev, assignment: false, pages: 12, extras: ['abstract', 'tables', 'diagrams'], instructions: 'Comprehensive academic seminar review with latest clinical guidelines, tables comparing protocols, and clear take-home recommendations.' }));
-            setHeadings('');
-          }}>🎓 Seminar أكاديمي</button>
-          <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={openLab}>🧪 تقرير معمل</button>
-        </div>
-      </Field>}
-      {!lab && <Field label="نوع التسليم">
-        <Chips value={o.assignment ? 'assignment' : 'research'} onChange={v => setO(prev => ({ ...prev, assignment: v === 'assignment', extras: v === 'assignment' ? prev.extras.filter(extra => extra !== 'abstract') : prev.extras }))} options={[[ 'research', 'بحث علمي' ], [ 'assignment', 'Assignment' ]]} />
-      </Field>}
-      <Field label={lab ? 'اسم التجربة / الموضوع' : 'عنوان البحث كما يظهر على الغلاف'} hint="المستوى الدراسي بيحدد عمق الشرح فقط">
-        <textarea rows={2} value={o.topic} onChange={e => set('topic', e.target.value)} placeholder={lab ? 'مثال: Effect of exercise on heart rate' : 'مثال: Rotator cuff tendinopathy: assessment and rehabilitation'} autoFocus />
-      </Field>
-      {!lab && <Upload u={u} label="ارفع ملف المطلوب أو تعليمات الدكتور" />}
-      {lab && <Field label="نتايج التجربة بتاعتك" hint="الأرقام والملاحظات اللي سجلتها — مش هنألف أي قياس">
-        <textarea rows={4} value={o.labData} onChange={e => set('labData', e.target.value)} placeholder="مثال: Resting HR 72 bpm, after 5 min jogging 128 bpm, after 2 min rest 96 bpm…" />
-      </Field>}
+        <Field label="قوالب طبية جاهزة (اختياري — بضغطة واحدة)">
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
+              setO(prev => ({ ...prev, assignment: true, pages: 6, instructions: 'Write a structured clinical Case Study: patient history, subjective/objective examination, clinical reasoning, differential diagnosis, evidence-based rehabilitation plan, and outcome measures.' }));
+              setHeadings('Patient Profile & Chief Complaint\nClinical Examination & Findings\nClinical Reasoning & Diagnosis\nEvidence-Based Intervention Plan\nOutcome Measures & Prognosis');
+            }}>🩺 Case Study إكلينيكي</button>
+            <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
+              setO(prev => ({ ...prev, assignment: true, pages: 4, instructions: 'Format as a professional Physiotherapy SOAP Note (Subjective, Objective, Assessment, Plan) with SMART goals and progression criteria.' }));
+              setHeadings('Subjective (S)\nObjective (O)\nAssessment (A)\nPlan & SMART Goals (P)');
+            }}>📋 SOAP Note علاج طبيعي</button>
+            <button type="button" className="ghost" style={{ padding: '6px 10px', fontSize: 13 }} onClick={() => {
+              setO(prev => ({ ...prev, assignment: false, pages: 12, extras: ['abstract', 'tables', 'diagrams'], instructions: 'Comprehensive academic seminar review with latest clinical guidelines, tables comparing protocols, and clear take-home recommendations.' }));
+              setHeadings('');
+            }}>🎓 Seminar أكاديمي</button>
+          </div>
+        </Field>
+        <Field label="نوع التسليم">
+          <Chips value={o.assignment ? 'assignment' : 'research'} onChange={v => setO(prev => ({ ...prev, assignment: v === 'assignment', extras: v === 'assignment' ? prev.extras.filter(extra => extra !== 'abstract') : prev.extras }))} options={[[ 'research', 'بحث علمي' ], [ 'assignment', 'Assignment' ]]} />
+        </Field>
+        <Field label="عنوان البحث كما يظهر على الغلاف" hint="هيتستخدم كمان للبحث عن صور طبية مطابقة لنفس الموضوع">
+          <textarea rows={2} value={o.topic} onChange={e => set('topic', e.target.value)} placeholder="مثال: Myofascial Trigger Point: Pathophysiology and Physiotherapy Management" autoFocus />
+        </Field>
+        <Field label="تعليمات الدكتور (اختياري — مرة واحدة فقط)" hint="ارفع ملف/صورة التعليمات، أو سجّل فويس، أو اكتبها هنا — مش هتتسأل عليها تاني.">
+          <Upload u={u} label="ارفع ملف أو صورة التعليمات" />
+          <textarea rows={3} value={o.instructions} onChange={e => set('instructions', e.target.value)} placeholder="أي شروط أو محاور مطلوبة من الدكتور…" />
+          <BriefAudio onBusy={setAudioBusy} onText={value => setO(old => ({ ...old, instructions: [old.instructions, value].filter(Boolean).join('\n\n') }))} />
+        </Field>
+        {hasReview && <Field label="النص المقروء من ملف التعليمات" hint="راجع النص وعدّل أي جزء اتقرا غلط قبل ما نكمّل.">
+          <textarea rows={6} dir="auto" value={brief} onChange={event => { setReview({ key: sourceKey, text: event.target.value }); setReviewed(undefined); }} />
+          <label className="toggle"><input type="checkbox" checked={reviewed === sourceKey} onChange={event => setReviewed(event.target.checked ? sourceKey : undefined)} /> راجعت النص وهو المطلوب للتسليم</label>
+        </Field>}
       </>}
+
       {step === 1 && <>
-      <Field label="تعليمات الدكتور (اختياري)" hint="ارفع الملف أو صورة، أو اكتبها">
-        <Upload u={u} label="ارفع ملف أو صورة" />
-        <textarea rows={2} value={o.instructions} onChange={e => set('instructions', e.target.value)} placeholder="أي شروط معينة من الدكتور…" />
-        {!lab && <BriefAudio onBusy={setAudioBusy} onText={value => setO(old => ({ ...old, instructions: [old.instructions, value].filter(Boolean).join('\n\n') }))} />}
-      </Field>
-      {hasReview && <Field label="النص المقروء من تعليمات الدكتور" hint="راجع النص وعدّل أي جزء اتقرا غلط قبل التوليد.">
-        <textarea rows={7} dir="auto" value={brief} onChange={event => { setReview({ key: sourceKey, text: event.target.value }); setReviewed(undefined); }} />
-        <label className="toggle"><input type="checkbox" checked={reviewed === sourceKey} onChange={event => setReviewed(event.target.checked ? sourceKey : undefined)} /> راجعت النص وهو المطلوب للتسليم</label>
-      </Field>}
-      {!lab && <Field label="صور هتظهر جوّه البحث" hint="الصور بتتحط بالترتيب داخل أجزاء البحث، وتقدر تغيّر وصفها.">
-        <label className="upload-btn guided-upload">ارفع صور البحث<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={photoBusy} onChange={e => {
-          void addPhotos(Array.from(e.currentTarget.files || [])); e.currentTarget.value = '';
-        }} /></label>
-        {photoError && <p role="alert">{photoError}</p>}
-        <div className="grid2">{photos.map((photo, i) => <div className="style-card" key={i}>
-          <img className="guided-photo" src={photo.data} alt={photo.caption} />
-          <input aria-label="وصف الصورة" maxLength={150} value={photo.caption} onChange={e => setPhotos(old => old.map((item, index) => index === i ? { ...item, caption: e.target.value } : item))} />
-          <button type="button" className="ghost" onClick={() => setPhotos(old => old.filter((_, index) => index !== i))}>إزالة الصورة</button>
-        </div>)}</div>
-      </Field>}
-      </>}
-      {step === 2 && <>
-      <h2>راجع إعدادات التسليم</h2>
-      <p className="guided-summary">{u.files.length} مرفق · {photos.length} صورة <button type="button" onClick={() => setStep(1)}>تعديل المرفقات</button></p>
-      {!lab && <Field label="العناوين الإلزامية (اختياري)" hint="لو الدكتور محدد ترتيب للتسليم، اكتب كل عنوان في سطر بالترتيب المطلوب.">
-        <textarea rows={3} dir="auto" value={headings} onChange={event => setHeadings(event.target.value)} />
-      </Field>}
-      <Field label="نوع المصادر">
-        <Chips value={o.sourceMode} onChange={v => set('sourceMode', v)} options={[['scientific', 'علمية محكّمة', 'PubMed · Europe PMC'], ['general', 'بحث عام', 'كل المجالات · OpenAlex'], ['none', 'بدون مراجع', 'من المعلومات الأساسية']]} />
-      </Field>
-      <div className="row2">
-        <Field label="عدد الصفحات" hint="شامل الغلاف والفهرس والمراجع (حتى 100 صفحة على مراحل)"><Stepper value={o.pages} min={3} max={HOMEWORK_LIMITS.researchPages} onChange={v => set('pages', v)} unit="صفحة" /></Field>
-        <Field label="اللغة"><Chips value={o.language} onChange={v => set('language', v)} options={[['English', 'English'], ['Arabic', 'العربية']]} /></Field>
-      </div>
-      <Field label="تصميم ولون البحث">
-        <div className="doc-themes">{(Object.keys(DOC_THEMES) as DocTheme[]).map(k => {
-          const t = DOC_THEMES[k];
-          return <button type="button" key={k} className={docTheme === k ? 'on' : ''} onClick={() => setDocTheme(k)}>
-            <span className="mini" style={{ background: t.cover, border: t.cover === '#FFFFFF' ? '1px solid #cbd5e1' : undefined }}><i style={{ background: t.accent }} /><em style={{ fontFamily: t.heading, color: t.coverInk }}>Aa</em></span>{t.name}</button>;
-        })}</div>
-      </Field>
-      <details className="cover-box">
-        <summary>اختيارات إضافية</summary>
-      <Field label="المستوى">
-        <Chips value={o.level} onChange={v => set('level', v)} options={[['Undergraduate (years 1–2)', 'سنة أولى/تانية'], ['Undergraduate (years 3–5)', 'سنين متقدمة'], ['Internship / postgraduate', 'امتياز / دراسات عليا']]} />
-      </Field>
-      {o.sourceMode !== 'none' && <>
-        <Field label="نظام المراجع"><Chips value={o.citationStyle} onChange={v => set('citationStyle', v)} options={[['APA', 'APA 7', 'اسم المؤلف والسنة جنب الفقرة، مثل (Smith, 2024).'], ['Vancouver', 'Vancouver', 'رقم جنب الفقرة، مثل [1]، بنفس ترتيب ظهور المراجع.'], ['Harvard', 'Harvard', 'اسم المؤلف والسنة جنب الفقرة، وقائمة مراجع بصيغة Harvard.']]} /></Field>
+        <Field label="عايز تستلم شغلك بأي صيغة؟ (تقدر تختار أكتر من واحدة)" hint="كل الأدوات مدمجة هنا: PDF، Word، وPowerPoint مباشرة من نفس البحث">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 8 }}>
+            {RESEARCH_OUTPUT_OPTIONS.map(opt => {
+              const on = outputs.includes(opt.id);
+              return (
+                <button key={opt.id} type="button" onClick={() => toggleOutput(opt.id)}
+                  className={'style-card' + (on ? ' on' : '')}
+                  style={{ textAlign: 'start', padding: '10px 12px', gap: 2, borderColor: on ? 'var(--brand)' : undefined, background: on ? '#ecf8f6' : undefined }}>
+                  <strong style={{ fontSize: 13.5 }}>{on ? '✓ ' : ''}{opt.label}</strong>
+                  <small style={{ opacity: 0.78, fontSize: 11.5 }}>{opt.hint}</small>
+                </button>
+              );
+            })}
+          </div>
+          {wantsDeck && <div style={{ marginTop: 10 }}>
+            <Field label="عدد شرائح الـ PowerPoint" hint="هيتبني من نفس محتوى ومراجع وصور البحث">
+              <Stepper value={o.deckSlides || 14} min={5} max={HOMEWORK_LIMITS.deckSlides} onChange={v => set('deckSlides', v)} unit="شريحة" />
+            </Field>
+          </div>}
+        </Field>
+
         <div className="row2">
-          <Field label="أقل عدد مراجع"><Chips value={o.minRefs} onChange={v => set('minRefs', v)} options={[[5, '5'], [10, '10'], [15, '15'], [20, '20']]} /></Field>
-          <Field label="حداثة المراجع"><Chips value={o.recentYears} onChange={v => set('recentYears', v)} options={[[5, 'آخر 5 سنين'], [10, 'آخر 10'], [0, 'أي وقت']]} /></Field>
+          <Field label="عدد الصفحات" hint="شامل الغلاف والفهرس والمراجع (حتى 100 صفحة)"><Stepper value={o.pages} min={3} max={HOMEWORK_LIMITS.researchPages} onChange={v => set('pages', v)} unit="صفحة" /></Field>
+          <Field label="اللغة"><Chips value={o.language} onChange={v => set('language', v)} options={[['English', 'English'], ['Arabic', 'العربية']]} /></Field>
         </div>
+
+        <Field label="المستوى الدراسي">
+          <Chips value={o.level} onChange={v => set('level', v)} options={[['Undergraduate (years 1–2)', 'سنة أولى/تانية'], ['Undergraduate (years 3–5)', 'سنين متقدمة'], ['Internship / postgraduate', 'امتياز / دراسات عليا']]} />
+        </Field>
+
+        <Field label="نوع المصادر">
+          <Chips value={o.sourceMode} onChange={v => set('sourceMode', v)} options={[['scientific', 'علمية محكّمة', 'PubMed · Europe PMC'], ['general', 'بحث عام', 'OpenAlex'], ['none', 'بدون مراجع', 'معرفة أساسية']]} />
+        </Field>
+        {o.sourceMode !== 'none' && <>
+          <Field label="نظام المراجع"><Chips value={o.citationStyle} onChange={v => set('citationStyle', v)} options={[['APA', 'APA 7', '(Smith, 2024)'], ['Vancouver', 'Vancouver', '[1] بالترتيب'], ['Harvard', 'Harvard', 'Harvard style']]} /></Field>
+          <div className="row2">
+            <Field label="أقل عدد مراجع"><Chips value={o.minRefs} onChange={v => set('minRefs', v)} options={[[5, '5'], [10, '10'], [15, '15'], [20, '20']]} /></Field>
+            <Field label="حداثة المراجع"><Chips value={o.recentYears} onChange={v => set('recentYears', v)} options={[[5, 'آخر 5 سنين'], [10, 'آخر 10'], [0, 'أي وقت']]} /></Field>
+          </div>
+        </>}
+
+        <Field label="إضافات داخل البحث">
+          <Multi value={o.extras} onChange={v => set('extras', v)} options={[['abstract', 'Abstract'], ['tables', 'جداول'], ['diagrams', 'رسومات توضيحية متنوعة']]} />
+        </Field>
+
+        <div className="row2">
+          <Field label="العناوين الإلزامية (اختياري)" hint="سطر لكل عنوان بالترتيب المطلوب">
+            <textarea rows={2} dir="auto" value={headings} onChange={event => setHeadings(event.target.value)} placeholder="سيبها فاضية لو عايزني أقترحها" />
+          </Field>
+          <Field label="عدد نقاط الخاتمة" hint="٠ = تلقائي">
+            <Stepper value={o.conclusionPoints || 0} min={0} max={8} onChange={v => set('conclusionPoints', v)} unit="نقطة" />
+          </Field>
+        </div>
+
+        <Field label="تصميم ولون البحث">
+          <div className="doc-themes">{(Object.keys(DOC_THEMES) as DocTheme[]).map(k => {
+            const t = DOC_THEMES[k];
+            return <button type="button" key={k} className={docTheme === k ? 'on' : ''} onClick={() => setDocTheme(k)}>
+              <span className="mini" style={{ background: t.cover, border: t.cover === '#FFFFFF' ? '1px solid #cbd5e1' : undefined }}><i style={{ background: t.accent }} /><em style={{ fontFamily: t.heading, color: t.coverInk }}>Aa</em></span>{t.name}</button>;
+          })}</div>
+        </Field>
+
+        <Field label="بيانات صفحة الغلاف ولوجو الكلية (اختياري — محفوظة تلقائياً)">
+          <div className="grid2">
+            {([['student', 'اسم الطالب أو أسماء الجروب (بينهم فاصلة)'], ['university', 'الجامعة'], ['faculty', 'الكلية'], ['course', 'المادة'], ['professor', 'اسم الدكتور']] as const).map(([k, l]) =>
+              <input key={k} placeholder={l} value={cover[k]} onChange={e => setCover(c => ({ ...c, [k]: e.target.value }))} />)}
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <LogoInput value={logo} onChange={setLogo} />
+            <label className="toggle small" style={{ justifyContent: 'flex-start', textAlign: 'start' }}><input type="checkbox" checked={rememberProfile} onChange={e => setRememberProfile(e.target.checked)} /> 💾 احفظ بياناتي ولوجو الكلية لكل بحث وعرض جاي</label>
+          </div>
+        </Field>
+
+        <Field label="صور البحث والغلاف (ذكية ومرتبطة بعنوان البحث)" hint="الذكاء الاصطناعي بيحط صور طبية تلقائياً، وكمان بيرشّحلك عناوين تفتحها على Google Images أو المكتبة وترفعها فوراً.">
+          <label className="toggle" style={{ justifyContent: 'flex-start', textAlign: 'start' }}><input type="checkbox" checked={o.webImages !== false} onChange={e => set('webImages', e.target.checked)} /> ✨ أضف صور طبية موثّقة تلقائياً جوه البحث (NIH Open-i + Wikimedia)</label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBlock: 8 }}>
+            <label className="upload-btn guided-upload">📤 ارفع صور البحث (حتى 8)<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={photoBusy} onChange={e => {
+              void addPhotos(Array.from(e.currentTarget.files || [])); e.currentTarget.value = '';
+            }} /></label>
+            <label className="ghost" style={{ padding: '7px 12px', fontSize: 13, cursor: 'pointer' }}>🖼️ صورة الغلاف (اختياري)<input type="file" hidden accept="image/jpeg,image/png,image/webp" disabled={coverBusy} onChange={async e => {
+              const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (!file) return;
+              setCoverBusy(true); setPhotoError('');
+              try {
+                if (file.size > 5_000_000) throw new Error('اختار صورة للغلاف بحجم لحد ٥ ميجا.');
+                setCoverImage(await toJpeg(file));
+              } catch (err) { setPhotoError((err as Error).message); }
+              finally { setCoverBusy(false); }
+            }} /></label>
+            <a className="ghost" dir="ltr" style={{ padding: '7px 12px', fontSize: 13, textDecoration: 'none' }} target="_blank" rel="noopener noreferrer" href={`https://www.google.com/search?udm=2&q=${encodeURIComponent(baseTopicQuery + ' anatomy diagram')}`}>🌐 Google Images: {baseTopicQuery}</a>
+            <button type="button" className="ghost" style={{ padding: '7px 12px', fontSize: 13 }} disabled={slotsBusy} onClick={() => void fetchSlots()}>{slotsBusy ? '⏳ برشّح عناوين الصور…' : '✨ جدّد ترشيحات الصور'}</button>
+          </div>
+          {aiSlots.length > 0 && (
+            <div style={{ display: 'grid', gap: 8, marginBottom: 10 }}>
+              {aiSlots.map((slot, idx) => {
+                const matched = photos.find(item => item.caption.toLowerCase() === slot.query.toLowerCase());
+                return (
+                  <div key={idx} className="style-card" style={{ textAlign: 'start', gap: 6, padding: '10px 12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <strong>{idx + 1}. {slot.label}</strong>
+                      <small style={{ color: 'var(--brand)', fontWeight: 700 }}>{slot.placement}</small>
+                    </div>
+                    <div dir="ltr" style={{ fontSize: 12.5, opacity: 0.78, fontFamily: 'monospace' }}>🔍 {slot.query}</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                      <a className="ghost" style={{ padding: '5px 10px', fontSize: 12.5, textDecoration: 'none' }} target="_blank" rel="noopener noreferrer" href={`https://www.google.com/search?udm=2&q=${encodeURIComponent(slot.query)}`}>🌐 افتح Google Images</a>
+                      <button type="button" className="ghost" style={{ padding: '5px 10px', fontSize: 12.5 }} onClick={() => { setGallerySlotTitle(slot.query); setGallery(slot.query); }}>📚 اختار من المكتبة</button>
+                      <label className="upload-btn" style={{ padding: '5px 10px', fontSize: 12.5, margin: 0 }}>📤 ارفع الصورة هنا<input type="file" accept="image/jpeg,image/png,image/webp" disabled={photoBusy}
+                        onChange={e => { const list = Array.from(e.currentTarget.files || []); if (list.length) void addPhotos([list[0]], slot.query); e.currentTarget.value = ''; }} /></label>
+                      {matched && <span style={{ fontSize: 12, color: 'var(--brand)', fontWeight: 700, alignSelf: 'center' }}>✅ تم الربط</span>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {photoError && <p role="alert">{photoError}</p>}
+          {coverImage && <div className="style-card" style={{ marginBottom: 8 }}><small>صورة الغلاف:</small><img className="guided-photo" src={coverImage} alt="معاينة الغلاف" /><button type="button" className="ghost" onClick={() => setCoverImage(undefined)}>إزالة صورة الغلاف</button></div>}
+          {photos.length > 0 && <div className="grid2">{photos.map((photo, i) => <div className="style-card" key={i}>
+            <img className="guided-photo" src={photo.data} alt={photo.caption} />
+            <input aria-label="وصف الصورة" maxLength={150} value={photo.caption} onChange={e => setPhotos(old => old.map((item, index) => index === i ? { ...item, caption: e.target.value } : item))} />
+            <button type="button" className="ghost" onClick={() => setPhotos(old => old.filter((_, index) => index !== i))}>إزالة الصورة</button>
+          </div>)}</div>}
+        </Field>
       </>}
-      <Field label="إضافات">
-        <Multi value={o.extras} onChange={v => set('extras', v)} options={[...(lab ? [] : [['abstract', 'Abstract'] as [string, string]]), ['tables', 'جداول'], ['diagrams', 'رسومات توضيحية']]} />
-      </Field>
-      {!lab && <Field label="عدد نقاط الخاتمة" hint="٠ لو الدكتور ما حددش عدد.">
-        <Stepper value={o.conclusionPoints || 0} min={0} max={8} onChange={v => set('conclusionPoints', v)} unit="نقطة" />
-      </Field>}
-      </details>
-      <details className="cover-box">
-        <summary>بيانات صفحة الغلاف ولوجو الكلية (اختياري)</summary>
-        <div className="grid2">
-          {([['student', 'اسم الطالب أو أسماء الجروب (بينهم فاصلة)'], ['university', 'الجامعة'], ['faculty', 'الكلية'], ['course', 'المادة'], ['professor', 'اسم الدكتور']] as const).map(([k, l]) =>
-            <input key={k} placeholder={l} value={cover[k]} onChange={e => setCover(c => ({ ...c, [k]: e.target.value }))} />)}
+
+      {step === 2 && <>
+        <h2>راجع الخطة قبل ما أنفّذ</h2>
+        <div className="style-card" style={{ textAlign: 'start', gap: 6, padding: '12px 14px', marginBottom: 10 }}>
+          <strong dir="auto">{o.topic}</strong>
+          <small>{o.pages} صفحة · {o.language === 'Arabic' ? 'العربية' : 'English'} · {o.sourceMode === 'none' ? 'بدون مراجع' : `${o.citationStyle} (${o.minRefs}+ مرجع)`} · {photos.length} صورة مرفوعة{o.webImages !== false ? ' + صور تلقائية من NIH/Wikimedia' : ''}</small>
+          <small>الصيغ المطلوبة: {outputs.map(id => RESEARCH_OUTPUT_OPTIONS.find(x => x.id === id)?.label || id).join(' · ')}</small>
         </div>
-        <div style={{ marginTop: 8 }}>
-          <LogoInput value={logo} onChange={setLogo} />
-          <label className="toggle small"><input type="checkbox" checked={rememberProfile} onChange={e => setRememberProfile(e.target.checked)} /> 💾 احفظ بياناتي ولوجو الكلية لكل بحث وعرض جاي</label>
-        </div>
-      </details>
-      </>}
-      {step === 3 && <>
-        <h2>راجع معايا قبل ما أنفّذ</h2>
-        <p dir="auto"><strong>{o.topic}</strong></p>
-        <p>{o.pages} صفحة مستهدفة · {o.language === 'Arabic' ? 'العربية' : 'English'} · {o.sourceMode === 'none' ? 'بدون مراجع' : o.citationStyle}</p>
         {conversation.map(item => <p key={item.id} className={item.role === 'assistant' ? 'guided-summary' : 'cover-box'} dir="auto" style={{ whiteSpace: 'pre-wrap' }}>{item.content}</p>)}
         {briefBusy && <p role="status">براجع العنوان والتعليمات والإعدادات…</p>}
         {briefError && <p role="alert">{briefError}</p>}
         {!briefReply && !briefBusy && <button type="button" className="ghost" onClick={() => void requestBrief(true)}>أعد مراجعة المطلوب</button>}
         {(briefReply || briefError) && <>
-          <label>عايز تعدّل إيه؟<textarea rows={3} value={message} maxLength={4000} onChange={e => setMessage(e.target.value)} /></label>
-          <button type="button" className="ghost" disabled={!message.trim() || briefBusy || intake.length >= 8} onClick={() => void requestBrief()}>ابعت التعديل للشات</button>
+          <label>عايز تعدّل حاجة قبل البدء؟<textarea rows={2} value={message} maxLength={4000} onChange={e => setMessage(e.target.value)} placeholder="مثال: زوّد محور عن العلاج الطبيعي أو خليها 10 صفحات" /></label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="ghost" disabled={!message.trim() || briefBusy || intake.length >= 8} onClick={() => void requestBrief()}>ابعت التعديل للشات</button>
+            <button type="button" className="ghost" onClick={() => setStep(1)}>ارجع للإعدادات والصور</button>
+          </div>
           {briefError && message.trim() && <button type="button" className="ghost" onClick={() => {
             setO(old => ({ ...old, instructions: [old.instructions, message.trim()].filter(Boolean).join('\n\n') }));
             setConversation(old => [...old, { id: uid(), role: 'user', at: now(), content: message.trim() }]);
-            setMessage(''); setStep(2);
+            setMessage(''); setStep(1);
           }}>احفظ التعديل وراجع الإعدادات يدويًا</button>}
-          <p>أقترح صورة مرتبطة بموضوع البحث للغلاف، وصور توضيحية للأجزاء اللي محتاجاها. ارجع للمرفقات عشان تضيف صور داخل البحث.</p>
-          <label className="upload-btn guided-upload">ارفع صورة الغلاف<input type="file" accept="image/jpeg,image/png,image/webp" disabled={coverBusy} onChange={async e => {
-            const file = e.currentTarget.files?.[0];
-            if (!file) return;
-            setCoverBusy(true); setPhotoError('');
-            try {
-              if (file.size > 5_000_000) throw new Error('اختار صورة للغلاف بحجم لحد ٥ ميجا.');
-              setCoverImage(await toJpeg(file));
-            } catch (e) { setPhotoError((e as Error).message); }
-            finally { setCoverBusy(false); }
-          }} /></label>
-          {photoError && <p role="alert">{photoError}</p>}
-          {coverImage && <><img className="guided-photo" src={coverImage} alt="معاينة الغلاف" /><button type="button" className="ghost" onClick={() => setCoverImage(undefined)}>إزالة صورة الغلاف</button></>}
-          <button type="button" className="ghost" onClick={() => setStep(1)}>ارجع للتعليمات والصور</button>
         </>}
       </>}
     </FormShell>
-  );
+    {gallery && <ImagePicker topic={o.topic} title={gallerySlotTitle ? `صورة لـ: ${gallerySlotTitle}` : 'صور البحث (NIH + Wikimedia)'} query={String(gallery).slice(0, 110)} allowNone={false}
+      close={() => { setGallery(false); setGallerySlotTitle(''); }} onPick={image => {
+        if (!image) return;
+        if (photos.length >= 8) { setPhotoError('الحد ٨ صور للبحث.'); return; }
+        setPhotos(old => [...old, { data: image.data, caption: (gallerySlotTitle || image.title || 'صورة طبية').slice(0, 150), credit: image.credit, width: image.width, height: image.height }]);
+      }} />}
+  </>);
 }
 
 /* ═════════════════════════ Deck form ═════════════════════════ */
@@ -889,7 +1044,7 @@ function DeckForm({ initial,back, start, research, originId }: {initial?:Seed; o
 
 /* ═════════════════════════ Workspace ═════════════════════════ */
 
-function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; back: () => void; send: (t: string, selected: number | null, attachments: ReadResult[]) => void; busy: boolean; stop: () => void; toDeck: () => void; act: (job: (ctx: Ctx) => Promise<void>) => void }) {
+function Workspace({ p, back, send, busy, stop, toDeck, openDeckForm, act }: { p: V6Project; back: () => void; send: (t: string, selected: number | null, attachments: ReadResult[]) => void; busy: boolean; stop: () => void; toDeck: (mode: 'premium' | 'standard') => void; openDeckForm: () => void; act: (job: (ctx: Ctx) => Promise<void>) => void }) {
   const [tab, setTab] = useState<'file' | 'chat'>(() => p.kind === 'research' && p.status === 'working' ? 'chat' : 'file');
   const [sheet, setSheet] = useState<'' | 'style' | 'text' | 'image' | 'defense'>('');
   useEffect(() => {
@@ -903,6 +1058,15 @@ function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; b
     const on = (e: Event) => { if (!busyRef.current) sendRef.current(String((e as CustomEvent).detail), null, []); };
     window.addEventListener('mia-send', on);
     return () => window.removeEventListener('mia-send', on);
+  }, []);
+  const toDeckRef = useRef(toDeck); toDeckRef.current = toDeck;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const mode = (e as CustomEvent)?.detail?.mode === 'standard' ? 'standard' : 'premium';
+      toDeckRef.current(mode);
+    };
+    window.addEventListener('mia-to-deck', on);
+    return () => window.removeEventListener('mia-to-deck', on);
   }, []);
   const [selected, setSelected] = useState<number | null>(null);
   const [unread, setUnread] = useState(0);
@@ -919,7 +1083,7 @@ function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; b
         <button className="back" onClick={back} aria-label="رجوع">→</button>
         <div className="ws-title"><strong>{p.title}</strong><small>{deck ? `${p.slides?.length || p.dk?.slides} شريحة` : `${p.ro?.pages} صفحة · ${p.ro?.language === 'Arabic' ? 'عربي' : 'English'}`}</small></div>
         <Extras p={p} act={act} busy={busy} />
-        <Downloads p={p} busy={busy} />
+        <Downloads p={p} busy={busy} toDeck={toDeck} />
       </header>
       <nav className="tabs">
         <button className={tab === 'file' ? 'on' : ''} onClick={() => setTab('file')}>{deck ? '🎞️ الشرايح' : '📄 البحث'}</button>
@@ -965,8 +1129,9 @@ function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; b
       {deck && sheet === 'style' && <StyleSheet p={p} close={() => setSheet('')} act={act} />}
       {sheet === 'image' && selected !== null && (deck ? p.slides?.[selected] : p.sections?.[selected]) && (
         <ImagePicker
+          topic={p.title}
           title={deck ? `صورة للشريحة ${selected + 1}` : `صورة للجزء ${selected + 1}`}
-          query={deck ? visualPlan(p.slides![selected].plan).query : p.sections![selected]!.heading}
+          query={deck ? visualPlan(p.slides![selected].plan).query : researchImageQuery(p.title, p.sections![selected]!.heading)}
           recommendation={deck ? visualPlan(p.slides![selected].plan).hint : undefined}
           autoSearch={!deck || visualPlan(p.slides![selected].plan).mode === 'image'}
           close={() => setSheet('')}
@@ -978,7 +1143,11 @@ function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; b
         <section className="pane file-pane">
           {deck ? <DeckPreview p={p} selected={selected} select={setSelected} /> : <DocPreview p={p} selected={selected} select={setSelected} />}
           {!deck && p.status === 'ready' && <button className="ghost wide" onClick={() => { setTab('chat'); setUnread(0); }}>ارجع للشات لتعديل البحث أو شرحه</button>}
-          {!deck && p.status === 'ready' && <button className="ghost wide" onClick={toDeck}>🎞️ اعمل من البحث ده عرض PowerPoint</button>}
+          {!deck && p.status === 'ready' && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8, marginTop: 8 }}>
+            <button className="primary" onClick={() => toDeck('premium')}>🎞️ ولّد PowerPoint بريميوم (بصور)</button>
+            <button className="ghost" onClick={() => toDeck('standard')}>📊 ولّد PowerPoint عادي (سريع)</button>
+            <button className="ghost" onClick={openDeckForm}>⚙️ تخصيص العرض قبل البدء</button>
+          </div>}
         </section>
         <section className="pane chat-pane"><Chat p={p} />{!deck && p.status === 'ready' && <button className="ghost wide" onClick={() => setTab('file')}>افتح معاينة البحث والمخرجات</button>}</section>
       </div>
@@ -989,7 +1158,7 @@ function Workspace({ p, back, send, busy, stop, toDeck, act }: { p: V6Project; b
 
 /* ─────────── Downloads ─────────── */
 
-function Downloads({ p, busy }: { p: V6Project; busy: boolean }) {
+function Downloads({ p, busy, toDeck }: { p: V6Project; busy: boolean; toDeck?: (mode: 'premium' | 'standard') => void }) {
   const [work, setWork] = useState('');
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -1003,9 +1172,15 @@ function Downloads({ p, busy }: { p: V6Project; busy: boolean }) {
   }, [open]);
   const deck = p.kind === 'deck';
   const ready = deck ? p.slides?.some(s => s.status === 'done') : p.sections?.some(Boolean);
+  const picked = p.ro?.outputs || [];
+  const star = (id: ResearchOutputFormat) => picked.includes(id) ? ' ★' : '';
   const act = async (kind: string) => {
     setOpen(false);
-    const map: Record<string, string> = { premium: 'premium_pdf', pdf: deck ? 'deck_pdf' : 'classic_pdf', word: 'word', pptx: 'pptx' };
+    if (kind === 'make_deck_premium' || kind === 'make_deck_standard') {
+      toDeck?.(kind === 'make_deck_standard' ? 'standard' : 'premium');
+      return;
+    }
+    const map: Record<string, string> = { premium: 'premium_pdf', pdf: deck ? 'deck_pdf' : 'classic_pdf', word: 'word', word_plain: 'word_plain', pptx: 'pptx' };
     try { const msg = await exportFile(p, map[kind] || kind, setWork); setWork(''); toast(msg); } catch (e) { setWork(''); alert((e as Error).message); }
   };
   if (!ready) return <span className="dl-wait">{busy ? '⏳' : ''}</span>;
@@ -1014,7 +1189,15 @@ function Downloads({ p, busy }: { p: V6Project; busy: boolean }) {
       <button className="primary" disabled={busy || !!work} onClick={() => setOpen(o => !o)}>{work || (p.status === 'error' ? '⬇ تحميل المسودة' : '⬇ تحميل')}</button>
       {open && <div className="dl-menu" onClick={e => e.stopPropagation()}>
         {deck ? <><button onClick={() => act('editable')}>🎞️ PowerPoint قابل للتعديل<small>عناصر وجداول ورسومات أصلية (Native)</small></button><button onClick={() => act('pptx')}>🖼️ PowerPoint (مطابق 100%)</button><button onClick={() => act('pdf')}>📕 PDF</button></>
-          : <><button onClick={() => act('premium')}>✨ PDF Premium<small>تصميم كامل (تنزيل مباشر)</small></button><button onClick={() => act('print_pdf')}>🖨️ PDF نصّي قابل للنسخ<small>نفس التصميم للطباعة و Turnitin</small></button><button onClick={() => act('word')}>📘 Word Premium (.docx)<small>غلاف وفهرس وصناديق وتعديل كامل</small></button><button onClick={() => act('pdf')}>📄 PDF كلاسيكي<small>نص خفيف مباشر</small></button></>}
+          : <>
+            <button onClick={() => act('premium')}>✨ PDF بريميوم{star('premium_pdf')}<small>تصميم كامل بالصور والرسومات</small></button>
+            <button onClick={() => act('print_pdf')}>🖨️ PDF نصّي للطباعة / Turnitin<small>نفس التصميم وقابل للنسخ</small></button>
+            <button onClick={() => act('pdf')}>📄 PDF عادي{star('classic_pdf')}<small>نص خفيف مباشر</small></button>
+            <button onClick={() => act('word')}>📘 Word بريميوم (.docx){star('word')}<small>غلاف وفهرس وصور وتعديل كامل</small></button>
+            <button onClick={() => act('word_plain')}>📝 Word عادي (.docx){star('word_plain')}<small>نص أكاديمي بسيط للتعديل السريع</small></button>
+            <button onClick={() => act('make_deck_premium')}>🎞️ PowerPoint بريميوم (بصور){star('pptx_premium')}<small>ولّد عرض احترافي من البحث ده</small></button>
+            <button onClick={() => act('make_deck_standard')}>📊 PowerPoint عادي (سريع){star('pptx_standard')}<small>عرض مبسّط وسريع من البحث ده</small></button>
+          </>}
       </div>}
     </div>
   );
@@ -1032,10 +1215,12 @@ function toast(text: string) {
 
 function Diagram({ d }: { d: NonNullable<AcademicSection['diagram']> }) {
   const n = d.nodes.length;
+  const kindLabel: Record<string, string> = { flow: 'مسار', cycle: 'دورة', hierarchy: 'تدرّج', timeline: 'مراحل زمنية', comparison: 'مقارنة', cards: 'محاور' };
+  const arrow = ['flow', 'timeline'].includes(d.kind);
   return (
     <figure className="diagram">
-      <figcaption>{d.title}</figcaption>
-      <div className={'dg dg-' + d.kind}>{d.nodes.map((x, i) => <span key={i}><b>{x}</b>{d.kind !== 'hierarchy' && i < n - 1 && <i>←</i>}</span>)}</div>
+      <figcaption>{d.title} <small style={{ opacity: 0.65 }}>({kindLabel[d.kind] || d.kind})</small></figcaption>
+      <div className={'dg dg-' + d.kind}>{d.nodes.map((x, i) => <span key={i}><b>{d.kind === 'timeline' || d.kind === 'cards' ? `${i + 1}. ` : ''}{x}</b>{arrow && i < n - 1 && <i>←</i>}</span>)}</div>
     </figure>
   );
 }
@@ -1050,7 +1235,7 @@ function DocPreview({ p, selected, select }: { p: V6Project; selected: number | 
   const rtl = p.ro?.language === 'Arabic';
   return (
     <article className="paper" dir={rtl ? 'rtl' : 'ltr'}>
-      <div className="paper-cover"><small>{p.kind === 'lab' ? 'Laboratory Report' : 'Academic Research Paper'}</small><h1>{p.title}</h1>{p.cover.student && <p>{p.cover.student}</p>}</div>
+      <div className="paper-cover"><small>Academic Research Paper</small><h1>{p.title}</h1>{p.cover.student && <p>{p.cover.student}</p>}</div>
       <div className="stats-line" dir="rtl">{totalWords.toLocaleString('en')} كلمة · {used.length} مرجع مستخدم · {p.outline.length} أجزاء</div>
       {review.map(message => <p key={message} role="status">{message}</p>)}
       {p.outline.map((o, i) => {
@@ -1511,6 +1696,8 @@ function FileButtons({ p, files }: { p: V6Project; files: string[] }) {
     <div className="file-btns">
       {files.map(f => f === 'resume'
         ? <button key={f} onClick={() => window.dispatchEvent(new CustomEvent('mia-send', { detail: 'كمّل' }))}>▶️ كمّل الشغل</button>
+        : f === 'make_deck_premium' || f === 'make_deck_standard'
+        ? <button key={f} onClick={() => window.dispatchEvent(new CustomEvent('mia-to-deck', { detail: { mode: f === 'make_deck_standard' ? 'standard' : 'premium' } }))}>{FILE_LABELS[f]}</button>
         : f.startsWith('pick_image:')
         ? <button key={f} onClick={() => window.dispatchEvent(new CustomEvent('mia-pick-image', { detail: Number(f.split(':')[1]) }))}>🖼️ اختار الصورة ({Number(f.split(':')[1]) + 1})</button>
         : <button key={f} disabled={!!work} onClick={async () => { try { toast(await exportFile(p, f, setWork)); } catch (e) { alert((e as Error).message); } setWork(''); }}>{FILE_LABELS[f] || f} ⬇</button>)}
@@ -1570,7 +1757,7 @@ function Composer({ busy, deck, selected, clear, submit }: { busy: boolean; deck
   };
   const suggestions = deck
     ? ['خلي الأسماء بشكل منظم تحت بعض', 'خلي الخلفية لونها بيضاء', 'حوّل الشريحة 3 لجدول', 'انقل الشريحة 5 لمكان 2', 'اعمل رسمة مخصصة في الشريحة 4']
-    : ['خلي الأسماء بشكل منظم تحت بعض', 'خلي الخلفية لونها بيضاء', 'زوّد أمثلة إكلينيكية', 'بدّل مكان القسم التالت والرابع', 'زوّد مراجع أحدث'];
+    : ['اعملي باور بوينت بريميوم بصور', 'خلي الأسماء بشكل منظم تحت بعض', 'خلي الخلفية لونها بيضاء', 'زوّد أمثلة إكلينيكية', 'زوّد مراجع أحدث'];
   return (
     <div className="composer">
       {selected !== null && <div className="target">✏️ هتعدّل: {deck ? 'الشريحة' : 'الجزء'} {selected + 1}<button onClick={clear}>×</button></div>}

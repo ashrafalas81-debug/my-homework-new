@@ -1,6 +1,6 @@
 /** One place that builds every downloadable file, used by the download menu and by chat buttons. */
 import { download, filename } from '../files';
-import { researchPdf, researchWord } from './docExport';
+import { researchPdf, researchWord, researchWordPlain } from './docExport';
 import { DEFAULT_DOC_STYLE } from './docDesign';
 import { exportDeckPdf, exportPptx } from './slides';
 import { themeOf } from './engine';
@@ -12,10 +12,13 @@ export const FILE_LABELS: Record<string, string> = {
   deck_pdf: '📕 PDF العرض',
   premium_pdf: '✨ PDF Premium',
   print_pdf: '🖨️ PDF نصّي بريميوم (قابل للنسخ)',
-  classic_pdf: '📄 PDF كلاسيكي',
-  word: '📘 Word Premium',
+  classic_pdf: '📄 PDF عادي',
+  word: '📘 Word بريميوم',
+  word_plain: '📝 Word عادي (.docx)',
+  make_deck_premium: '🎞️ PowerPoint بريميوم (بصور)',
+  make_deck_standard: '📊 PowerPoint عادي (سريع)',
 };
-export const filesFor = (p: V6Project) => (p.kind === 'deck' ? ['editable', 'pptx', 'deck_pdf'] : ['premium_pdf', 'print_pdf', 'word', 'classic_pdf']);
+export const filesFor = (p: V6Project) => (p.kind === 'deck' ? ['editable', 'pptx', 'deck_pdf'] : ['premium_pdf', 'print_pdf', 'classic_pdf', 'word', 'word_plain', 'make_deck_premium', 'make_deck_standard']);
 
 export async function exportFile(p: V6Project, kind: string, progress: (s: string) => void): Promise<string> {
   if (p.status === 'working') throw new Error('استنى لحد ما العملية الحالية تخلص قبل التحميل.');
@@ -42,7 +45,8 @@ export async function exportFile(p: V6Project, kind: string, progress: (s: strin
     return `تم فتح نافذة الطباعة/الحفظ كـ PDF نصّي: ${r.pages} صفحة (اختار Save as PDF)`;
   }
   if (kind === 'classic_pdf') { progress('بجهز PDF…'); const r = await researchPdf(p); download(r.blob, name + '-classic.pdf'); return `PDF كلاسيكي جاهز: ${r.pages} صفحة`; }
-  if (kind === 'word') { progress('بجهز Word…'); download(await researchWord(p), name + '.docx'); return 'ملف Word جاهز'; }
+  if (kind === 'word') { progress('بجهز Word بريميوم…'); download(await researchWord(p), name + '.docx'); return 'ملف Word بريميوم جاهز'; }
+  if (kind === 'word_plain') { progress('بجهز Word عادي…'); download(await researchWordPlain(p), name + '-standard.docx'); return 'ملف Word عادي جاهز'; }
   if(kind==='editable'){
     const {editableDeck}=await import('./editable');
     download(await editableDeck(p.title,p.slides!,themeOf(p),rtl,progress,{ style: p.style, cover: p.coverInfo }),name+'-editable.pptx');

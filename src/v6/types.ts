@@ -1,10 +1,12 @@
 import type { AcademicSection, Source } from '../../shared/model';
 import type { CoverInfo, DeckStyle, SlideData } from './templates';
 
-export type Kind = 'research' | 'lab' | 'deck';
+export type Kind = 'research' | 'deck';
+
+export type ResearchOutputFormat = 'premium_pdf' | 'classic_pdf' | 'word' | 'word_plain' | 'pptx_premium' | 'pptx_standard';
 
 export type ResearchOptions = {
-  path: 'research' | 'lab';
+  path: 'research';
   topic: string;
   sourceMode: 'scientific' | 'general' | 'none';
   pages: number;
@@ -15,10 +17,12 @@ export type ResearchOptions = {
   recentYears: number;
   extras: string[];
   instructions: string;
-  labData?: string;
   assignment?: boolean;
   requiredHeadings?: string[];
   conclusionPoints?: number;
+  outputs?: ResearchOutputFormat[];
+  webImages?: boolean;
+  deckSlides?: number;
 };
 
 export type DeckOptions = {

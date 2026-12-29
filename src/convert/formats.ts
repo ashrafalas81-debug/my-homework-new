@@ -8,6 +8,9 @@ export const formats = {
   pdf: ['PDF منسّق', 'مستند بتنسيق موحّد.'],
   'pdf-original': ['PDF بشكل العرض', 'بيحافظ على ترتيب الشرائح. الخطوط غير المتاحة ممكن تتبدل.'],
   'pdf-extract': ['استخراج / تقسيم صفحات PDF', 'احفظ الصفحات اللي تختارها فقط في ملف PDF جديد.'],
+  'pdf-remove': ['حذف صفحات من PDF', 'احذف الصفحات اللي تحددها واحفظ باقي الملف مجانًا.'],
+  'pdf-rotate': ['تدوير صفحات PDF (90°)', 'تدوير كل الصفحات 90 درجة مجانًا.'],
+  'pdf-number': ['ترقيم صفحات PDF', 'إضافة أرقام الصفحات أسفل كل صفحة مجانًا.'],
   'pdf-merge': ['دمج ملفات PDF في ملف واحد', 'اجمع عدة ملفات PDF بالترتيب في ملف واحد مجانًا.'],
   'word-text': ['Word قابل للتعديل', 'بيستخرج النص المتاح. راجع الصور والجداول. للحفاظ على الشكل اختار Word بالشكل الأصلي.'],
   'word-image': ['Word بالشكل الأصلي', 'كل صفحة أو شريحة كصورة.'],
@@ -16,7 +19,7 @@ export const formats = {
 export type Format = keyof typeof formats;
 export const outputs: Record<string, readonly Format[]> = {
   txt: ['pdf','word-text','pptx'], md: ['pdf','word-text','pptx'],
-  docx: ['pdf','pptx','png','jpg'], pdf: ['pdf-extract', 'pptx', 'word-image', 'word-text','png','jpg'],
+  docx: ['pdf','pptx','png','jpg'], pdf: ['pdf-extract', 'pdf-remove', 'pdf-rotate', 'pdf-number', 'pptx', 'word-image', 'word-text','png','jpg'],
   'pdf-multi': ['pdf-merge'],
   pptx: ['pdf-original', 'word-image', 'word-text','png','jpg'],
   jpg: ['pdf', 'pptx'], jpeg: ['pdf', 'pptx'], png: ['pdf', 'pptx'], webp: ['pdf', 'pptx'],
@@ -103,6 +106,15 @@ export async function convert({ file, files, text, format, first, last, palette,
     return parts.length===1?output:{...output,detail:pages.length+' صفحة · '+output.detail};
   }
   if (file && /\.pdf$/i.test(file.name)) {
+    if (format === 'pdf-rotate' || format === 'pdf-number' || format === 'pdf-remove') {
+      const { pdfWork } = await import('../files');
+      const op = format === 'pdf-rotate' ? 'rotate' : format === 'pdf-number' ? 'number' : 'remove';
+      const arg = format === 'pdf-remove' ? `${first}-${last || first}` : '';
+      const blob = await pdfWork([file], op, arg, '', progress);
+      const suffix = format === 'pdf-rotate' ? '-rotated' : format === 'pdf-number' ? '-numbered' : '-trimmed';
+      const detail = format === 'pdf-rotate' ? 'تم تدوير الصفحات 90°' : format === 'pdf-number' ? 'تمت إضافة أرقام الصفحات' : `تم حذف الصفحات ${arg}`;
+      return { blob, name: name + suffix + '.pdf', detail };
+    }
     const { openPdf } = await import('./pdf');
     const pdf = await openPdf(file, signal);
     try {

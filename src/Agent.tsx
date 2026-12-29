@@ -155,7 +155,7 @@ export default function Agent({
   };
   const offerLabel = (o: Offer) =>
     [
-      o.kind === 'deck' ? 'عرض PowerPoint' : o.kind === 'lab' ? 'تقرير معمل' : 'ملف بحث',
+      o.kind === 'deck' ? 'عرض PowerPoint' : 'ملف بحث',
       o.kind === 'deck' ? (o.slides || 10) + ' شرائح' : o.kind === 'research' ? (o.pages || 4) + ' صفحات' : '',
       o.language === 'Arabic' ? 'عربي' : 'English',
       o.references ? o.references + ' مرجع' : 'بدون مراجع',
@@ -243,8 +243,7 @@ export default function Agent({
       configure(b);
       return;
     }
-    const p = applyBrief(create(o.kind === 'lab' ? 'lab' : b.kind, b.title.trim()), b);
-    if (o.kind === 'lab' && p.ro) p.ro.path = 'lab';
+    const p = applyBrief(create(b.kind, b.title.trim()), b);
     configure(undefined);
     attach([]);
     select(p.id);
@@ -252,7 +251,13 @@ export default function Agent({
     start(p);
   }
   function tune(o: Offer) {
-    configure(briefFor(o));
+    advanced({
+      kind: o.kind,
+      title: o.title || "",
+      n: o.kind === "deck" ? (o.slides || 12) : (o.pages || 8),
+      lang: o.language,
+      notes: thread.current.filter((m) => m.role === "user").map((m) => m.content).join("\n"),
+    });
   }
 
   function add(list: File[]) {
@@ -339,7 +344,7 @@ export default function Agent({
       if(!project && !setup && !fs.length && message.length<=800000 && message.split(/\s+/).length<=100000){
         const source=new File([message],"My-Notes.txt",{type:"text/plain"});
         const task=chosen||pending?.task;
-        if(!task || ["research","deck","convert","review","quality","lab","coach"].includes(task)){
+        if(!task || ["research","deck","convert","review","quality","coach"].includes(task)){
           write("");
           attach([source]);
           if(task)return void submit(chosen,[source],extra,"");
@@ -490,14 +495,6 @@ export default function Agent({
         );
         return;
       }
-      if (task === "lab") {
-        advanced({
-          kind: "lab",
-          title: prompt.slice(0, 400),
-          notes: await all(),
-        });
-        return;
-      }
       if (task === "research" || task === "deck") {
         if (!prompt && !file) {
           ask(
@@ -541,8 +538,14 @@ export default function Agent({
             );
           if (heading) brief.title = heading;
         }
-        configure(brief);
         attach([]);
+        advanced({
+          kind: task,
+          title: brief.title,
+          n: brief.n,
+          lang: brief.lang,
+          notes: [brief.notes, brief.content].filter(Boolean).join("\n\n"),
+        });
 
         return;
       }
@@ -750,12 +753,55 @@ export default function Agent({
       <div className="ag-scroll" ref={panel}>
         <div className={"ag-stream" + (empty ? " ag-empty" : "")}>
           {empty && (
-            <section>
+            <section className="ag-hero">
               <div className="ag-logo">
                 M<span>✦</span>
               </div>
-              <h1>اسألني أي حاجة</h1>
-              <p>سؤال في المنهج، أو ملف مذاكرة أو بحث أو عرض — اكتب اللي محتاجه.</p>
+              <h1>استوديو مهامك الجامعية</h1>
+              <p>اختار الأداة اللي محتاجها أو اكتب طلبك تحت — الوكيل بينفّذ الشغل مباشرة في خطوتين بأدواتك الجاهزة.</p>
+              <div className="ag-tool-grid" role="list">
+                <button type="button" className="ag-tool-card" onClick={() => go("/research")}>
+                  <span className="ag-tool-ic" aria-hidden="true">📚</span>
+                  <div className="ag-tool-copy">
+                    <strong>بحث أو Assignment</strong>
+                    <small>١) اكتب الموضوع وارفع تعليمات الدكتور</small>
+                    <small>٢) استلمه PDF / Word / PowerPoint بمراجع وصور</small>
+                  </div>
+                  <span className="ag-tool-go" aria-hidden="true">←</span>
+                </button>
+                <button type="button" className="ag-tool-card" onClick={() => go("/powerpoint")}>
+                  <span className="ag-tool-ic" aria-hidden="true">🎞️</span>
+                  <div className="ag-tool-copy">
+                    <strong>عرض PowerPoint احترافي</strong>
+                    <small>١) من موضوع جديد أو ملف أو بحث عملته</small>
+                    <small>٢) حتى 80 شريحة بصور طبية وملاحظات متحدث</small>
+                  </div>
+                  <span className="ag-tool-go" aria-hidden="true">←</span>
+                </button>
+                <button type="button" className="ag-tool-card" onClick={() => go("/convert")}>
+                  <span className="ag-tool-ic" aria-hidden="true">🔄</span>
+                  <div className="ag-tool-copy">
+                    <strong>تحويل وتعديل الملفات</strong>
+                    <small>١) ارفع PDF أو Word أو PPTX أو صور</small>
+                    <small>٢) حوّل بين الصيغ أو عدّل النص فوراً مجاناً</small>
+                  </div>
+                  <span className="ag-tool-go" aria-hidden="true">←</span>
+                </button>
+                <button type="button" className="ag-tool-card" onClick={() => go("/review")}>
+                  <span className="ag-tool-ic" aria-hidden="true">✅</span>
+                  <div className="ag-tool-copy">
+                    <strong>راجع شغلي قبل التسليم</strong>
+                    <small>١) مسودتك + تعليمات الدكتور</small>
+                    <small>٢) تقرير النواقص + تجهيز ملف المناقشة</small>
+                  </div>
+                  <span className="ag-tool-go" aria-hidden="true">←</span>
+                </button>
+              </div>
+              <div className="ag-quick-bar">
+                <button type="button" onClick={() => go("/edit")}>✏️ تعديل نص ملف فوري</button>
+                <button type="button" onClick={() => go("/generate")}>📄 ملف من نص طويل</button>
+                <button type="button" onClick={() => go("/files")}>📂 ملفاتي</button>
+              </div>
             </section>
           )}
           {setup && !busy && (
@@ -815,11 +861,8 @@ export default function Agent({
               close={() => leave()}
               deck={() => fromResearch(project)}
             />
-          ) : (
+          ) : !empty ? (
             <div className="ag-chips">
-              {empty && (
-                <button onClick={() => go("/generate")}>ملف من نص طويل</button>
-              )}
               {actions.map(([label, fn]) => (
                 <button key={label} onClick={fn}>
                   {label}
@@ -841,7 +884,6 @@ export default function Agent({
                       "refs",
                       "quality",
                       "coach",
-                      "lab",
                       ...starter,
                     ] as Task[]
                   ).filter((t) => !recommend(files).includes(t)),
@@ -856,7 +898,7 @@ export default function Agent({
                 </button>
               )}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
       <footer hidden={working || !!busy}>
@@ -955,7 +997,7 @@ export default function Agent({
                 ? "اطلب تعديل على المشروع…"
                 : pending || setup
                   ? "اكتب ردك…"
-                  : "اكتب سؤالك أو طلبك…"
+                  : "اكتب طلبك للوكيل (مثال: بحث 8 صفحات عن Trigger Points) أو ارفع ملف من +"
             }
             value={text}
             onPaste={(e) => {

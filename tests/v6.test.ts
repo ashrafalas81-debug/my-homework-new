@@ -136,7 +136,7 @@ it('keeps table-only citations in the document reference order and reports a sho
   ]);
 });
 
-it('passes through the tail of accepted instructions and lab data and flags unmatched table citations', async () => {
+it('passes through the tail of accepted instructions and flags unmatched table citations', async () => {
   const mock = await import('../server/mock');
   const spy = vi.spyOn(mock, 'mockAI').mockReturnValueOnce({
     id: 's1', heading: 'Results', paragraphs: [{ text: 'Observation.', sourceIds: [] }],
@@ -145,7 +145,7 @@ it('passes through the tail of accepted instructions and lab data and flags unma
   });
   try {
     const r = await call('research/section', {
-      options: { ...ro, path: 'lab', instructions: 'a'.repeat(12500) + 'FINAL_REQUIREMENT', labData: 'b'.repeat(7000) + 'FINAL_MEASUREMENT' },
+      options: { ...ro, path: 'research', instructions: 'a'.repeat(12500) + 'FINAL_REQUIREMENT' },
       title: 'Methods and results', outline: ['Results'], section: { heading: 'Results', focus: 'Results', words: 200 },
       index: 0, sourceIds: [], sources: [],
     });
@@ -155,7 +155,6 @@ it('passes through the tail of accepted instructions and lab data and flags unma
     expect(result.droppedCitations).toBe(1);
     const input = JSON.parse(spy.mock.calls[0][2]);
     expect(input.professorInstructions).toMatch(/FINAL_REQUIREMENT$/);
-    expect(input.labData).toMatch(/FINAL_MEASUREMENT$/);
   } finally {
     spy.mockRestore();
   }

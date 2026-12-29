@@ -56,6 +56,7 @@ export function applyBrief(p: V6Project, b: Brief) {
       extras: ["abstract", "tables", "diagrams"],
       instructions: notes,
       assignment: /assignment|اسايمنت/i.test(notes),
+      webImages: true,
       ...(b.headings.length ? { requiredHeadings: b.headings } : {}),
     };
     p.docFormat = {

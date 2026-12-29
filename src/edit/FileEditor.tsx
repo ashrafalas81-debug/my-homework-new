@@ -29,6 +29,11 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
   const [plan, setPlan] = useState<Proposal>();
   const [picture, setPicture] = useState<HTMLImageElement>();
   const [style, setStyle] = useState<Placement>(initialStyle);
+  const [docxVisual, setDocxVisual] = useState(true);
+  const [docxError, setDocxError] = useState(false);
+  const docxHost = useRef<HTMLDivElement>(null);
+  const [pptxCanvas, setPptxCanvas] = useState<HTMLCanvasElement>();
+  const pptxView = useRef<HTMLCanvasElement>(null);
   const [busy, setBusy] = useState('بفتح المحرر…');
   const [error, setError] = useState('');
   const [storageWarning, setStorageWarning] = useState('');
@@ -130,6 +135,48 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [pdf,unit,blankPage]);
+
+  useEffect(() => {
+    if (format !== 'docx' || !doc || !docxVisual || !docxHost.current) return;
+    let active = true;
+    const host = docxHost.current;
+    host.innerHTML = '';
+    setDocxError(false);
+    import('docx-preview')
+      .then(async m => {
+        if (!active) return;
+        await m.renderAsync(await doc.file.arrayBuffer(), host, undefined, { inWrapper: false, ignoreWidth: true, breakPages: true });
+      })
+      .catch(() => { if (active) setDocxError(true); });
+    return () => { active = false; };
+  }, [doc?.file, format, docxVisual]);
+
+  useEffect(() => {
+    if (format !== 'pptx' || !doc) { setPptxCanvas(undefined); return; }
+    let active = true;
+    setPptxCanvas(undefined);
+    import('../convert/simpleDeck')
+      .then(m => m.renderPptxSlideToCanvas(doc.file, unit - 1, 1400))
+      .then(c => { if (active) setPptxCanvas(c); })
+      .catch(() => { if (active) setPptxCanvas(undefined); });
+    return () => { active = false; };
+  }, [doc?.file, format, unit]);
+
+  useEffect(() => {
+    const target = pptxView.current;
+    if (!target || !pptxCanvas) return;
+    target.width = pptxCanvas.width;
+    target.height = pptxCanvas.height;
+    const ctx = target.getContext('2d')!;
+    ctx.drawImage(pptxCanvas, 0, 0);
+    if (plan?.action === 'add' && plan.text.trim()) {
+      try {
+        const preview = { canvas: pptxCanvas, width: pptxCanvas.width / 2, height: pptxCanvas.height / 2 };
+        const overlay = drawLayer(preview, plan, style);
+        ctx.drawImage(overlay.canvas, 0, 0, target.width, target.height);
+      } catch { /* ignore transient wrapping error while typing */ }
+    }
+  }, [pptxCanvas, plan, style]);
 
   useEffect(() => {
     if (chat.current) chat.current.scrollTop = chat.current.scrollHeight;
@@ -329,6 +376,12 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
               <label>المكان من أعلى · {style.top}٪<input dir="ltr" type="range" min="0" max="95" value={style.top} onChange={e=>setStyle({...style,top:+e.target.value})}/></label>
               <div className="ed-row"><label>الحجم <input type="number" min="6" max="48" value={style.size} onChange={e=>setStyle({...style,size:+e.target.value})}/></label>
                 {!picture && <label>اللون <input type="color" value={style.color} onChange={e=>setStyle({...style,color:e.target.value})}/></label>}</div>
+              {pdf && !picture && plan.action === 'add' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                  <input type="checkbox" style={{ width: 'auto' }} checked={!!style.mask} onChange={e => setStyle({ ...style, mask: e.target.checked })} />
+                  <span>⬜ خلفية بيضاء لتغطية النص القديم (Whiteout)</span>
+                </label>
+              )}
             </>}
             {problem && <p className="ed-error">{problem}</p>}
             <div className="ed-row">
@@ -351,8 +404,35 @@ export default function FileEditor({back,seed,onConvert}: {back: (file?:File) =>
               setStyle({...style,top:Math.min(95, Math.round((e.clientY-box.top)/box.height*100))});
             }}/>}
             <small>{plan?'اضغط على الصفحة عشان تختار ارتفاع الإضافة.':'إضافات الـPDF بتظهر كطبقة مرئية فوق الصفحة.'}</small>
+          </> : format === 'docx' ? <>
+            <div className="ed-mode-switch">
+              <button type="button" aria-pressed={docxVisual && !plan} onClick={() => setDocxVisual(true)}>👁️ معاينة شكل Word</button>
+              <button type="button" aria-pressed={!docxVisual || !!plan} onClick={() => setDocxVisual(false)}>📝 اختيار الفقرات للتعديل</button>
+            </div>
+            {docxVisual && !plan && !docxError ? (
+              <div className="ed-docx-view" ref={docxHost} aria-label="معاينة ملف Word" />
+            ) : (
+              <>
+                <small>{docxError ? 'معاينة نصية (تعذّر العرض المرئي لهذا الملف).' : 'اختار الفقرة بالضغط عليها للتعديل أو الإضافة بعدها.'}</small>
+                <div className="ed-lines">{lines.map((text,i) =>
+                  <div key={i}><button dir="auto" disabled={!!plan || locked} aria-pressed={(plan?.paragraph ?? paragraph)===i+1}
+                    onClick={() => setParagraph(i+1)}>{text || '—'}</button>
+                    {plan && plan.paragraph===i+1 && !layerMode && <p dir="auto">{plan.action==='replace' ? text.replace(plan.before,()=>plan.text) : plan.text}</p>}</div>)}
+                </div>
+              </>
+            )}
           </> : <>
-            <small>معاينة نصية · اختار الفقرة بالضغط عليها. راجع التنسيق النهائي في البرنامج الأصلي.</small>
+            {format === 'pptx' && pptxCanvas && (
+              <>
+                <canvas ref={pptxView} aria-label="معاينة الشريحة" style={{ cursor: plan?.action === 'add' ? 'crosshair' : 'default' }} onClick={e => {
+                  if (!plan || plan.action !== 'add') return;
+                  const box = e.currentTarget.getBoundingClientRect();
+                  setStyle({ ...style, top: Math.min(95, Math.round((e.clientY - box.top) / box.height * 100)) });
+                }} />
+                <small>{plan?.action === 'add' ? 'اضغط على الشريحة أو حرّك المؤشر لتحديد مكان النص فوقها.' : 'معاينة تقريبية للشريحة — اضغط على أي سطر تحت لتعديله.'}</small>
+              </>
+            )}
+            {format !== 'pptx' && <small>معاينة نصية · اختار الفقرة بالضغط عليها. راجع التنسيق النهائي في البرنامج الأصلي.</small>}
             {!lines.length && doc.format==="pptx" && <p>الشريحة دي مفيهاش نص قابل للتعديل. تقدر تضيف نص فوق الصورة، أو تعدّل المشروع الأصلي.</p>}
             <div className="ed-lines">{lines.map((text,i) =>
               <div key={i}><button dir="auto" disabled={!!plan || locked} aria-pressed={(plan?.paragraph ?? paragraph)===i+1}

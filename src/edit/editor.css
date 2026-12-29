@@ -24,6 +24,12 @@
 .ed input[type=range]{width:100%;accent-color:#097477}
 .ed input[type=color]{vertical-align:middle}
 .ed-preview canvas{width:100%;display:block;box-shadow:0 1px 7px #1233}
+.ed-docx-view{max-height:68vh;overflow:auto;background:#fff;border:1px solid #d8e5ee;border-radius:12px;padding:10px;direction:ltr}
+.ed-docx-view .docx{box-shadow:none !important;padding:16px !important;width:auto !important;min-width:0 !important;max-width:100% !important}
+.ed-docx-view table{max-width:100%;border-collapse:collapse}
+.ed-docx-view img{max-width:100%;height:auto}
+.ed-mode-switch{display:flex;gap:6px;flex-wrap:wrap}
+.ed-mode-switch button[aria-pressed=true]{background:#096e72;color:#fff;border-color:#096e72}
 .ed-lines{max-height:65vh}
 .ed-lines button{display:block;width:100%;text-align:start;white-space:pre-wrap;background:white;border-color:transparent;font-weight:400;opacity:1}
 .ed-lines button[aria-pressed=true]{background:#edf6ff;border-color:#4175aa}

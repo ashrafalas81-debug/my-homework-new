@@ -136,36 +136,157 @@ function css(t: T, k: Params, rtl: boolean) {
 /* ───────── diagrams ───────── */
 
 function diagram(d: NonNullable<AcademicSection['diagram']>, t: T) {
-  const n = d.nodes.length;
-  const label = (s: string, max = 22) => esc(s.length > max ? s.slice(0, max - 1) + '…' : s);
+  const n = Math.max(1, d.nodes.length);
+  const label = (s: string, max = 26) => esc(s.length > max ? s.slice(0, max - 1) + '…' : s);
+  const wrap = (s: string, maxChars = 18, maxLines = 2): string[] => {
+    const words = String(s || '').trim().split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      if ((cur + ' ' + w).trim().length <= maxChars || !cur) cur = (cur + ' ' + w).trim();
+      else { lines.push(cur); cur = w; if (lines.length === maxLines - 1) break; }
+    }
+    if (cur) lines.push(cur);
+    if (lines.length > maxLines) lines.length = maxLines;
+    const joined = words.join(' ');
+    if (lines.join(' ').length < joined.length) {
+      const last = lines[lines.length - 1];
+      lines[lines.length - 1] = last.length > maxChars - 1 ? last.slice(0, maxChars - 2) + '…' : last + '…';
+    }
+    return lines;
+  };
+  const renderLines = (lines: string[], x: number, y: number, lh: number, attrs: string) =>
+    lines.map((ln, idx) => `<text x="${x}" y="${y + idx * lh}" ${attrs}>${esc(ln)}</text>`).join('');
+
+  if (d.kind === 'timeline') {
+    const H = 198, pad = 56, trackY = 98, span = Math.max(100, CW - pad * 2);
+    const step = n > 1 ? span / (n - 1) : 0;
+    const nodes = d.nodes.map((x, i) => {
+      const px = n > 1 ? pad + i * step : CW / 2;
+      const above = i % 2 === 0;
+      const stemY1 = above ? trackY - 16 : trackY + 16;
+      const stemY2 = above ? trackY - 34 : trackY + 34;
+      const lines = wrap(x, Math.max(14, Math.floor(CW / Math.max(2, n) / 6.5)), 2);
+      const textY = above ? trackY - 56 - (lines.length - 1) * 14 : trackY + 52;
+      const color = i % 2 ? t.accent2 : t.accent;
+      return `<line x1="${px}" y1="${stemY1}" x2="${px}" y2="${stemY2}" stroke="${color}" stroke-width="2" opacity=".7"/>
+<circle cx="${px}" cy="${trackY}" r="16" fill="#fff" stroke="${color}" stroke-width="3"/>
+<text x="${px}" y="${trackY + 5}" text-anchor="middle" font-size="12" font-weight="800" fill="${color}">${i + 1}</text>
+${renderLines(lines, px, textY, 15, `text-anchor="middle" font-size="11.5" font-weight="700" fill="${t.ink}"`)}`;
+    }).join('');
+    return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}">
+<defs><linearGradient id="tlGrad" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${t.accent}"/><stop offset="100%" stop-color="${t.accent2}"/></linearGradient></defs>
+<line x1="${pad}" y1="${trackY}" x2="${CW - pad}" y2="${trackY}" stroke="url(#tlGrad)" stroke-width="4" stroke-linecap="round"/>
+${nodes}</svg>`;
+  }
+
+  if (d.kind === 'comparison') {
+    const gap = 22, pw = (CW - gap) / 2;
+    const splitItems = d.nodes.map(x => String(x || '').trim());
+    const hasPrefix = splitItems.some(x => /^[^:]{2,26}:\s+.+/.test(x));
+    let leftTitle = 'Key Aspect A', rightTitle = 'Key Aspect B';
+    let left: string[] = [], right: string[] = [];
+    if (hasPrefix) {
+      const groups = new Map<string, string[]>();
+      for (const item of splitItems) {
+        const m = /^([^:]{2,26}):\s+(.+)$/.exec(item);
+        const key = m ? m[1].trim() : 'General';
+        const val = m ? m[2].trim() : item;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key)!.push(val);
+      }
+      const entries = [...groups.entries()];
+      if (entries.length >= 2) {
+        leftTitle = entries[0][0]; left = entries[0][1];
+        rightTitle = entries[1][0]; right = entries.slice(1).flatMap(([k, vs], idx) => idx === 0 ? vs : vs.map(v => `${k}: ${v}`));
+      }
+    }
+    if (!left.length || !right.length) {
+      const half = Math.ceil(splitItems.length / 2);
+      left = splitItems.slice(0, half);
+      right = splitItems.slice(half);
+    }
+    const maxRows = Math.max(left.length, right.length, 1);
+    const H = 64 + maxRows * 40 + 18;
+    const col = (x: number, title: string, items: string[], color: string, bg: string) =>
+      `<rect x="${x}" y="6" width="${pw}" height="${H - 12}" rx="12" fill="${bg}" stroke="#e2e8f0" stroke-width="1.2"/>
+<rect x="${x}" y="6" width="${pw}" height="8" rx="4" fill="${color}"/>
+<text x="${x + 18}" y="38" font-size="13.5" font-weight="800" fill="${color}">${label(title, 28)}</text>
+<line x1="${x + 18}" y1="48" x2="${x + pw - 18}" y2="48" stroke="${color}" stroke-opacity=".2" stroke-width="1"/>
+${items.map((it, idx) => {
+  const yy = 72 + idx * 40;
+  const lines = wrap(it, Math.floor((pw - 46) / 6.2), 2);
+  return `<circle cx="${x + 22}" cy="${yy - 4}" r="3.5" fill="${color}"/>${renderLines(lines, x + 34, yy, 14, `font-size="11.5" font-weight="600" fill="${t.ink}"`)}`;
+}).join('')}`;
+    return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}">${col(0, leftTitle, left, t.accent, t.tint)}${col(pw + gap, rightTitle, right, t.accent2, '#f8fafc')}</svg>`;
+  }
+
+  if (d.kind === 'cards') {
+    const cols = n <= 2 ? 2 : n === 4 ? 2 : 3;
+    const rows = Math.ceil(n / cols);
+    const gap = 16, cw = (CW - gap * (cols - 1)) / cols, ch = 80;
+    const H = rows * ch + (rows - 1) * 14 + 8;
+    const cards = d.nodes.map((x, i) => {
+      const r = Math.floor(i / cols), c = i % cols;
+      const xx = c * (cw + gap), yy = r * (ch + 14) + 4;
+      const color = i % 2 ? t.accent2 : t.accent;
+      const lines = wrap(x, Math.floor((cw - 32) / 6.4), 2);
+      return `<rect x="${xx}" y="${yy}" width="${cw}" height="${ch}" rx="11" fill="#fff" stroke="#e2e8f0" stroke-width="1.2"/>
+<rect x="${xx}" y="${yy + 12}" width="4" height="${ch - 24}" rx="2" fill="${color}"/>
+<rect x="${xx + 14}" y="${yy + 12}" width="26" height="18" rx="6" fill="${t.tint}"/>
+<text x="${xx + 27}" y="${yy + 25}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${color}">${String(i + 1).padStart(2, '0')}</text>
+${renderLines(lines, xx + 14, yy + 48, 15, `font-size="11.8" font-weight="700" fill="${t.ink}"`)}`;
+    }).join('');
+    return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}">${cards}</svg>`;
+  }
+
   if (d.kind === 'cycle') {
-    const W = CW, H = 300, cx = W / 2, cy = 150, rx = 230, ry = 108;
+    const W = CW, H = 290, cx = W / 2, cy = 145, rx = Math.min(225, CW * 0.36), ry = 104;
     const nodes = d.nodes.map((x, i) => {
       const a = -Math.PI / 2 + (i * 2 * Math.PI) / n;
       const px = cx + rx * Math.cos(a), py = cy + ry * Math.sin(a);
-      return `<g><rect x="${px - 82}" y="${py - 22}" width="164" height="44" rx="12" fill="#fff" stroke="${i % 2 ? t.accent2 : t.accent}" stroke-width="2"/><text x="${px}" y="${py + 5}" text-anchor="middle" font-size="13" font-weight="700" fill="${t.ink}">${label(x)}</text></g>`;
+      const color = i % 2 ? t.accent2 : t.accent;
+      const lines = wrap(x, 18, 2);
+      return `<g>
+<rect x="${px - 80}" y="${py - 24}" width="160" height="48" rx="24" fill="#fff" stroke="#e2e8f0" stroke-width="1.5"/>
+<rect x="${px - 22}" y="${py - 24}" width="44" height="4" rx="2" fill="${color}"/>
+${renderLines(lines, px, py + (lines.length === 1 ? 4 : -3), 13, `text-anchor="middle" font-size="11.5" font-weight="700" fill="${t.ink}"`)}</g>`;
     }).join('');
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="none" stroke="${t.accent}" stroke-width="2" stroke-dasharray="6 7" opacity=".55"/><circle cx="${cx}" cy="${cy}" r="46" fill="${t.tint}"/>${icon('refresh-cw', 34, t.accent).replace('<svg ', `<svg x="${cx - 17}" y="${cy - 17}" `)}${nodes}</svg>`;
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="none" stroke="${t.accent}" stroke-width="2.2" stroke-dasharray="7 6" opacity=".55"/><circle cx="${cx}" cy="${cy}" r="42" fill="${t.tint}" stroke="${t.accent}" stroke-opacity=".2" stroke-width="2"/>${icon('refresh-cw', 30, t.accent).replace('<svg ', `<svg x="${cx - 15}" y="${cy - 15}" `)}${nodes}</svg>`;
   }
+
   if (d.kind === 'hierarchy') {
-    const H = 44 * n + 8 * (n - 1);
+    const H = 48 * n + 10 * (n - 1);
     return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}">${d.nodes.map((x, i) => {
-      const w = CW * (0.42 + (0.58 * (i + 1)) / n), xx = (CW - w) / 2, y = i * 52;
-      return `<rect x="${xx}" y="${y}" width="${w}" height="44" rx="10" fill="${i % 2 ? t.accent2 : t.accent}" opacity="${1 - i * 0.1}"/><text x="${CW / 2}" y="${y + 27}" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">${label(x, 48)}</text>`;
+      const w = CW * (0.46 + (0.54 * (i + 1)) / n), xx = (CW - w) / 2, y = i * 58;
+      const color = i % 2 ? t.accent2 : t.accent;
+      return `<rect x="${xx}" y="${y}" width="${w}" height="46" rx="23" fill="${color}" opacity="${(1 - i * 0.08).toFixed(2)}"/>
+<circle cx="${xx + 24}" cy="${y + 23}" r="14" fill="#ffffff30"/>
+<text x="${xx + 24}" y="${y + 27}" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">L${i + 1}</text>
+<text x="${CW / 2 + 8}" y="${y + 28}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${label(x, 42)}</text>`;
     }).join('')}</svg>`;
   }
-  // flow: wraps into rows of up to 4
+
+  // flow: modern numbered step pills with sleek chevrons
   const per = n > 4 ? Math.ceil(n / 2) : n;
   const rows = Math.ceil(n / per);
-  const gap = 34, bw = (CW - gap * (per - 1)) / per, bh = 58, H = rows * bh + (rows - 1) * 30;
+  const gap = 28, bw = (CW - gap * (per - 1)) / per, bh = 74, H = rows * bh + (rows - 1) * 28 + 10;
   let out = '';
   d.nodes.forEach((x, i) => {
     const r = Math.floor(i / per), c = i % per;
-    const xx = c * (bw + gap), y = r * (bh + 30);
-    out += `<rect x="${xx}" y="${y}" width="${bw}" height="${bh}" rx="12" fill="${t.tint}" stroke="${t.accent}" stroke-width="1.8"/><text x="${xx + bw / 2}" y="${y + bh / 2 + 5}" text-anchor="middle" font-size="13" font-weight="700" fill="${t.ink}">${label(x, Math.floor(bw / 8))}</text>`;
-    if (c < per - 1 && i < n - 1) out += `<path d="M${xx + bw + 6} ${y + bh / 2} H${xx + bw + gap - 8}" stroke="${t.accent}" stroke-width="2.4" marker-end="url(#ar)"/>`;
+    const xx = c * (bw + gap), y = r * (bh + 28) + 6;
+    const color = i % 2 ? t.accent2 : t.accent;
+    const lines = wrap(x, Math.max(12, Math.floor(bw / 7.2)), 2);
+    out += `<rect x="${xx}" y="${y}" width="${bw}" height="${bh}" rx="16" fill="${t.tint}" stroke="${color}" stroke-opacity=".28" stroke-width="1.4"/>
+<circle cx="${xx + bw / 2}" cy="${y + 18}" r="12" fill="${color}"/>
+<text x="${xx + bw / 2}" y="${y + 22}" text-anchor="middle" font-size="11" font-weight="800" fill="#fff">${i + 1}</text>
+${renderLines(lines, xx + bw / 2, y + 46, 14, `text-anchor="middle" font-size="11.5" font-weight="700" fill="${t.ink}"`)}`;
+    if (c < per - 1 && i < n - 1) {
+      const mx = xx + bw + gap / 2, my = y + bh / 2;
+      out += `<path d="M${mx - 5} ${my - 6} L${mx + 3} ${my} L${mx - 5} ${my + 6}" fill="none" stroke="${t.accent}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
   });
-  return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}"><defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${t.accent}"/></marker></defs>${out}</svg>`;
+  return `<svg width="${CW}" height="${H}" viewBox="0 0 ${CW} ${H}">${out}</svg>`;
 }
 
 /* ───────── blocks ───────── */
@@ -279,8 +400,7 @@ function chrome(inner: string, title: string, label: string, n: number, total: n
 
 function coverPage(p: V6Project, t: T, rtl: boolean, image: string | null) {
   const c = p.cover;
-  const lab = p.kind === 'lab';
-  const kind = rtl ? (lab ? 'تقرير معملي' : p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي') : (lab ? 'Laboratory Report' : p.ro?.assignment ? 'Assignment' : 'Academic Research Paper');
+  const kind = rtl ? (p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي') : (p.ro?.assignment ? 'Assignment' : 'Academic Research Paper');
   const L = rtl ? { student: 'إعداد', university: 'الجامعة', faculty: 'الكلية', course: 'المادة', professor: 'إشراف', date: 'التاريخ' } : { student: 'Prepared by', university: 'University', faculty: 'Faculty', course: 'Course', professor: 'Supervised by', date: 'Date' };
   const parsed = formatCoverNames(c.student, p.docFormat?.nameLayout || 'auto');
   const studentCell = c.student?.trim()
@@ -317,7 +437,7 @@ function coverPage(p: V6Project, t: T, rtl: boolean, image: string | null) {
 .cv .snames.list{grid-template-columns:1fr}
 .cv .snames li{display:flex;align-items:center;gap:9px;font-size:${Math.round(14.5 * cs.nameScale)}px;font-weight:700;line-height:1.25}
 .cv .snames li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:${dark ? t.cover : '#fff'};background:${dark ? t.accent2 : t.accent};flex:none}
-</style><div class="cv"><div class="top">${image ? `<img src="${image}" alt=""><div class="shade"></div>` : `<svg class="pattern" width="${PW}" height="490" viewBox="0 0 ${PW} 490"><circle cx="${rtl ? 120 : 660}" cy="150" r="250" fill="${t.accent}" opacity="${dark ? '.22' : '.10'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="155" fill="none" stroke="${t.accent2}" stroke-width="2" opacity="${dark ? '.6' : '.35'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="205" fill="none" stroke="${t.coverInk}" stroke-width="1" stroke-dasharray="4 10" opacity="${dark ? '.35' : '.18'}"/>${icon(p.kind === 'lab' ? 'microscope' : 'book-open', 112, t.coverInk).replace('<svg ', `<svg x="${rtl ? 164 : 504}" y="184" opacity="${dark ? '.85' : '.25'}" `)}</svg><div class="shade"></div>`}</div>
+</style><div class="cv"><div class="top">${image ? `<img src="${image}" alt=""><div class="shade"></div>` : `<svg class="pattern" width="${PW}" height="490" viewBox="0 0 ${PW} 490"><circle cx="${rtl ? 120 : 660}" cy="150" r="250" fill="${t.accent}" opacity="${dark ? '.22' : '.10'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="155" fill="none" stroke="${t.accent2}" stroke-width="2" opacity="${dark ? '.6' : '.35'}"/><circle cx="${rtl ? 220 : 560}" cy="240" r="205" fill="none" stroke="${t.coverInk}" stroke-width="1" stroke-dasharray="4 10" opacity="${dark ? '.35' : '.18'}"/>${icon('book-open', 112, t.coverInk).replace('<svg ', `<svg x="${rtl ? 164 : 504}" y="184" opacity="${dark ? '.85' : '.25'}" `)}</svg><div class="shade"></div>`}</div>
 ${p.logo && /^data:image\/(jpeg|png|webp);base64,/.test(p.logo) ? `<img class="brand" src="${p.logo}" alt="">` : ''}
 <div class="main"><div class="kind">${kind}</div><h1>${esc(p.title)}</h1></div>
 <div class="grid">${info.join('')}</div></div>`;
@@ -381,8 +501,8 @@ async function composeDocumentPages(p: V6Project, st: DocStyle) {
   const front = L.f.toc ? 2 : 1;
   const total = L.pages.length + front;
   const label = L.rtl
-    ? (p.kind === 'lab' ? 'تقرير معملي' : p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي')
-    : (p.kind === 'lab' ? 'Laboratory Report' : p.ro?.assignment ? 'Assignment' : 'Research Paper');
+    ? (p.ro?.assignment ? 'تكليف دراسي' : 'بحث أكاديمي')
+    : (p.ro?.assignment ? 'Assignment' : 'Research Paper');
   // Only a picture the student picked. An automatic stock photo on an unrelated
   // topic (a gym shot on a wound-classification cover) reads as a mistake.
   const image = p.coverImage ?? null;

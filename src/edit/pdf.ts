@@ -61,24 +61,35 @@ export function drawLayer(page: Preview, plan: Proposal, style: Placement, image
   } else {
     const size = style.size * factor;
     ctx.font = '700 ' + size + 'px Cairo, sans-serif';
-    ctx.fillStyle = style.color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const advance = size * 1.65;
-    const line = (value: string) => {
-      ctx.fillText(value, width/2, y+advance/2);
-      y += advance;
-    };
+    const rows: { value: string; dir: CanvasDirection; w: number }[] = [];
     for (const paragraph of plan.text.split('\n')) {
-      ctx.direction = /\p{Script=Arabic}/u.test(paragraph) ? 'rtl' : 'ltr';
+      const dir: CanvasDirection = /\p{Script=Arabic}/u.test(paragraph) ? 'rtl' : 'ltr';
+      ctx.direction = dir;
       let buffer = '';
       for (const word of paragraph.split(/\s+/)) {
         if (ctx.measureText(word).width > maxWidth) throw new Error('فيه كلمة أطول من عرض الصفحة. صغّر الخط أو قسّمها.');
-        const next = buffer ? buffer+' '+word : word;
-        if (ctx.measureText(next).width > maxWidth) { line(buffer); buffer = word; }
+        const next = buffer ? buffer + ' ' + word : word;
+        if (ctx.measureText(next).width > maxWidth) { rows.push({ value: buffer, dir, w: ctx.measureText(buffer).width }); buffer = word; }
         else buffer = next;
       }
-      line(buffer);
+      rows.push({ value: buffer, dir, w: ctx.measureText(buffer).width });
+    }
+    if (style.mask && rows.length) {
+      const padX = Math.max(10 * factor, size * 0.7);
+      const padY = Math.max(4 * factor, size * 0.25);
+      const boxW = Math.min(width, Math.max(...rows.map(r => r.w)) + padX * 2);
+      const boxH = rows.length * advance + padY * 2;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect((width - boxW) / 2, y - padY, boxW, boxH);
+    }
+    ctx.fillStyle = style.color;
+    for (const row of rows) {
+      ctx.direction = row.dir;
+      ctx.fillText(row.value, width / 2, y + advance / 2);
+      y += advance;
     }
   }
   return { canvas, fits: y <= height };

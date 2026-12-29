@@ -12,7 +12,7 @@ export type View =
   | { name: 'convert'; tool?: Conversion }
   | { name: 'missing' };
 
-export const formPaths: Record<Kind, string> = { research: '/research', deck: '/powerpoint', lab: '/lab-report' };
+export const formPaths: Record<Kind, string> = { research: '/research', deck: '/powerpoint' };
 
 export function readView(path: string): View {
   const clean = path.replace(/\/+$/, '') || '/';

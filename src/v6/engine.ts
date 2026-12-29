@@ -91,6 +91,171 @@ const slim = (s: Source) => ({
   ...(s.fullText ? { fullText: s.fullText.slice(0, 2200) } : {}),
 });
 
+const RESEARCH_TOPIC_STOP = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'that', 'this', 'are', 'how', 'what', 'why', 'when',
+  'research', 'paper', 'assignment', 'report', 'study', 'review', 'seminar', 'case', 'overview',
+  'comprehensive', 'clinical', 'evidence', 'based', 'role', 'impact', 'guide', 'about', 'using',
+]);
+const RESEARCH_HEADING_STOP = new Set([
+  ...RESEARCH_TOPIC_STOP, 'introduction', 'background', 'definition', 'summary', 'conclusion',
+  'abstract', 'discussion', 'recommendations', 'future', 'directions', 'references', 'table',
+  'contents', 'chapter', 'section', 'part', 'key', 'points', 'take', 'home', 'general', 'approach',
+  'management', 'principles', 'essentials', 'foundations', 'goals', 'objectives', 'outcomes',
+  'prognosis', 'methods', 'methodology', 'results', 'findings', 'implications',
+]);
+
+/** Builds a clean English image search query ALWAYS anchored to the main research topic first. */
+export function researchImageQuery(topic: string, heading = '') {
+  const cleanWords = (raw: string, stop: Set<string>, limit: number) =>
+    String(raw || '')
+      .replace(/[^\p{L}\s-]/gu, ' ')
+      .split(/\s+/)
+      .map(w => w.trim())
+      .filter(w => w.length >= 3 && /^[a-zA-Z-]+$/.test(w) && !stop.has(w.toLowerCase()))
+      .slice(0, limit);
+  const topicWords = cleanWords(topic.split(/[:—–]/)[0] || topic, RESEARCH_TOPIC_STOP, 3);
+  const topicFull = topicWords.length ? topicWords : cleanWords(topic, RESEARCH_TOPIC_STOP, 3);
+  const topicSet = new Set(topicFull.map(w => w.toLowerCase()));
+  const headingWords = cleanWords(heading, RESEARCH_HEADING_STOP, 4).filter(w => !topicSet.has(w.toLowerCase())).slice(0, 2);
+  const base = topicFull.length ? topicFull.join(' ') : String(topic || '').trim().slice(0, 40);
+  const combined = [...(base ? [base] : []), ...headingWords].join(' ').trim();
+  return (combined || String(heading || '').trim() || 'medical anatomy').slice(0, 65);
+}
+
+async function measureDataUrl(data: string): Promise<{ width: number; height: number }> {
+  if (typeof Image === 'undefined') return { width: 1000, height: 700 };
+  try {
+    const img = new Image();
+    img.src = data;
+    await img.decode();
+    return { width: img.naturalWidth || 1000, height: img.naturalHeight || 700 };
+  } catch {
+    return { width: 1000, height: 700 };
+  }
+}
+
+function isSkippableFigureHeading(heading: string) {
+  return /^(abstract|summary|conclusion|conclusions|references|bibliography|acknowledg|الملخص|ملخص|الخاتمة|الخلاصة|المراجع)/i.test(heading.trim());
+}
+
+/** Places every student-uploaded figure onto its best-matching body section, then auto-fetches medical images when enabled. */
+async function attachResearchFigures(ctx: Ctx) {
+  const p = ctx.get();
+  if (!p.sections || !p.outline) return 0;
+  const bodyIndices = p.sections.flatMap((s, i) => (s && !isSkippableFigureHeading(s.heading) ? [i] : []));
+  if (!bodyIndices.length) return 0;
+
+  // Pass A: Match student-provided figures to their closest body section deterministically.
+  const studentFigs = (p.studentFigures || []).filter(f => f?.data);
+  const existingCount = bodyIndices.filter(i => !!(p.sections![i] as any)?.figure?.data).length;
+  if (studentFigs.length && existingCount === 0) {
+    const tokenize = (s: string) => new Set(String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 3));
+    const usedSections = new Set<number>();
+    const placements: { idx: number; fig: Figure }[] = [];
+    for (const fig of studentFigs) {
+      const figToks = tokenize(fig.caption);
+      let best = -1, bestScore = -1;
+      for (const i of bodyIndices) {
+        if (usedSections.has(i)) continue;
+        const sec = p.sections![i]!;
+        const secToks = tokenize(sec.heading + ' ' + (sec.paragraphs[0]?.text || '').slice(0, 350));
+        let score = 0;
+        for (const t of figToks) if (secToks.has(t)) score += 3;
+        if (score > bestScore) { bestScore = score; best = i; }
+      }
+      if (best < 0) best = bodyIndices.find(i => !usedSections.has(i)) ?? -1;
+      if (best >= 0) { usedSections.add(best); placements.push({ idx: best, fig }); }
+    }
+    if (placements.length) {
+      ctx.update(q => {
+        for (const { idx, fig } of placements) {
+          const sec = q.sections![idx];
+          if (sec && !(sec as any).figure) q.sections![idx] = Object.assign({}, sec, { figure: fig });
+        }
+      });
+    }
+  }
+
+  // Pass B: Auto-fetch licensed medical images (NIH Open-i + Wikimedia) for research papers when enabled.
+  const afterA = ctx.get();
+  if (afterA.kind !== 'research' || afterA.ro?.webImages !== true) {
+    return bodyIndices.filter(i => !!(afterA.sections![i] as any)?.figure?.data).length;
+  }
+  const open = bodyIndices.filter(i => !(afterA.sections![i] as any)?.figure?.data);
+  const already = bodyIndices.length - open.length;
+  const want = Math.min(5, Math.max(2, Math.floor(bodyIndices.length * 0.6)));
+  const need = Math.max(0, want - already);
+  if (!need || !open.length) return already;
+
+  // Distribute picks evenly across the document body rather than clumping at the top.
+  const targets: number[] = [];
+  if (open.length <= need) targets.push(...open);
+  else {
+    for (let k = 0; k < need; k++) {
+      const pick = open[Math.min(open.length - 1, Math.round((k * (open.length - 1)) / Math.max(1, need - 1)))];
+      if (!targets.includes(pick)) targets.push(pick);
+    }
+  }
+  ctx.progress(`بدوّر على صور طبية موثّقة للبحث (${targets.length})…`);
+  const seen = new Set<string>();
+  const seenBytes = new Set<string>();
+  const fetched: { i: number; figure: Figure }[] = [];
+  const normKey = (s: string) => String(s || '').replace(/\.[a-z]+$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const stop = AbortSignal.any([ctx.signal, AbortSignal.timeout(45_000)]);
+  await pool(targets, 3, async i => {
+    if (stop.aborted) return;
+    const sec = afterA.sections![i]!;
+    const q = researchImageQuery(afterA.title, sec.heading);
+    const topicOnly = researchImageQuery(afterA.title, '');
+    const queries = [...new Set([q, `${topicOnly} diagram`, `${topicOnly} therapy`, topicOnly].filter(Boolean))];
+    for (const query of queries) {
+      if (stop.aborted) return;
+      try {
+        const { image } = await api('images', { query, exclude: [...seen] }, stop);
+        const key = normKey(image?.title);
+        const sig = image?.data ? `${image.data.length}:${image.data.slice(0, 96)}` : '';
+        if (image && key && !seen.has(key) && !seen.has(image.title) && !seenBytes.has(sig) && image.data.length <= 1_400_000 && /^data:image\/(png|jpeg|webp);base64,/.test(image.data)) {
+          seen.add(image.title);
+          seen.add(key);
+          seenBytes.add(sig);
+          const { width, height } = await measureDataUrl(image.data);
+          fetched.push({ i, figure: { data: image.data, caption: sec.heading, credit: image.attribution || '', width, height } });
+          return;
+        }
+      } catch { /* try search fallback */ }
+      try {
+        const { results } = await post('images/search', { query }, stop);
+        for (const pick of (results || []).slice(0, 5)) {
+          const pkey = normKey(pick?.title);
+          if (!pick?.full || seen.has(pick.title) || (pkey && seen.has(pkey))) continue;
+          try {
+            const { data } = await post('images/fetch', { url: pick.full }, stop);
+            const sig = data ? `${data.length}:${data.slice(0, 96)}` : '';
+            if (!data || seenBytes.has(sig) || data.length > 1_400_000 || !/^data:image\/(png|jpeg|webp);base64,/.test(data)) continue;
+            seen.add(pick.title);
+            if (pkey) seen.add(pkey);
+            seenBytes.add(sig);
+            const { width, height } = await measureDataUrl(data);
+            fetched.push({ i, figure: { data, caption: sec.heading, credit: pick.credit || '', width, height } });
+            return;
+          } catch { /* try next pick */ }
+        }
+      } catch { /* try next query */ }
+    }
+  });
+  if (fetched.length && !ctx.signal.aborted) {
+    ctx.update(q => {
+      for (const { i, figure } of fetched) {
+        const sec = q.sections![i];
+        if (sec && !(sec as any).figure) q.sections![i] = Object.assign({}, sec, { figure });
+      }
+    });
+    ctx.say(`أضفت **${fetched.length} صور طبية موثّقة** داخل البحث تلقائياً (NIH + Wikimedia) 🖼️`, 'progress');
+  }
+  const finalState = ctx.get();
+  return bodyIndices.filter(i => !!(finalState.sections![i] as any)?.figure?.data).length;
+}
+
 async function writeSection(ctx: Ctx, i: number, given: Source[], instruction?: string, edit?: { editRequest: string; editMaterials: { name: string; text: string }[] }) {
   const p = ctx.get();
   const previous = p.sections?.[i] as (AcademicSection & { keyPoint?: string }) | null | undefined;
@@ -121,8 +286,7 @@ async function writeSection(ctx: Ctx, i: number, given: Source[], instruction?: 
     res.section.id = crypto.randomUUID();
   ctx.update(q => {
     const old = q.sections![i] as (AcademicSection & { figure?: Figure }) | null;
-    const figure = old?.figure ?? (instruction ? undefined : q.studentFigures?.[i]);
-    q.sections![i] = figure ? { ...res.section, figure } : res.section;
+    q.sections![i] = old?.figure ? { ...res.section, figure: old.figure } : res.section;
     if (old) delete q.citationReview?.[old.id];
     if (instruction) q.outline![i].heading = res.section.heading.slice(0, 200);
     if (res.droppedCitations) (q.citationReview ??= {})[res.section.id] = res.droppedCitations;
@@ -180,6 +344,9 @@ async function completeResearch(ctx: Ctx) {
       failed = second.length;
     } else failed = 0;
   }
+  if (!ctx.signal.aborted) {
+    await attachResearchFigures(ctx).catch(() => 0);
+  }
   finishResearch(ctx, failed);
 }
 
@@ -190,9 +357,28 @@ function finishResearch(ctx: Ctx, failed: number) {
   const cited = projectReferences(p);
   const review = researchReview(p);
   const missing = p.sections!.length - written.length;
+  const imgCount = written.filter(s => !!(s as any).figure?.data).length;
+  const chosen = p.ro?.outputs?.length ? p.ro.outputs : ['premium_pdf', 'word'];
+  const buttons: string[] = [];
+  for (const out of chosen) {
+    if (out === 'premium_pdf') { buttons.push('premium_pdf', 'print_pdf'); }
+    else if (out === 'classic_pdf') buttons.push('classic_pdf');
+    else if (out === 'word') buttons.push('word');
+    else if (out === 'word_plain') buttons.push('word_plain');
+    else if (out === 'pptx_premium') buttons.push('make_deck_premium');
+    else if (out === 'pptx_standard') buttons.push('make_deck_standard');
+  }
+  const uniqueButtons = [...new Set(buttons)];
+  const wantsDeckOnly = !failed && chosen.length > 0 && chosen.every(x => x === 'pptx_premium' || x === 'pptx_standard');
   ctx.update(q => { q.status = failed ? 'error' : 'ready'; q.progress = ''; q.lastError = failed ? `فيه ${missing} أجزاء ما اكتملتش` : ''; });
   if (failed) ctx.say(`اتكتب ${written.length} من ${p.sections!.length} أجزاء. الأجزاء المكتوبة محفوظة. اكتب «كمّل» عشان تعيد محاولة الأجزاء الناقصة.`, 'error', ['resume']);
-  else ctx.say(`${review.length ? 'مسودة البحث جاهزة للمراجعة' : 'البحث جاهز ✅'}\n- **${words.toLocaleString('en')} كلمة** في ${written.length} أجزاء\n- **${cited.length} مرجع** مستخدم فعلًا جوه الكلام${p.ro!.sourceMode !== 'none' ? ` (${p.ro!.citationStyle})` : ''}${review.length ? '\n\n' + review.join('\n') : ''}\n\nتقدر تنزّله PDF أو Word، أو قولّي أعدّل إيه. مثال: "الجزء التالت ناشف زوّد أمثلة" أو "ضيف جزء عن العلاج الطبيعي".`, 'success', ['premium_pdf', 'print_pdf', 'word']);
+  else {
+    ctx.say(`${review.length ? 'مسودة البحث جاهزة للمراجعة' : 'البحث جاهز ✅'}\n- **${words.toLocaleString('en')} كلمة** في ${written.length} أجزاء\n- **${cited.length} مرجع** مستخدم فعلًا جوه الكلام${p.ro!.sourceMode !== 'none' ? ` (${p.ro!.citationStyle})` : ''}\n- **${imgCount} صورة طبية** داخل البحث${review.length ? '\n\n' + review.join('\n') : ''}\n\nاختار صيغة التحميل اللي تحت، أو اطلب مني في الشات: "اعمله باور بوينت بريميوم بصور"، "زوّد أمثلة"، أو "غيّر صورة جزء".`, 'success', uniqueButtons.length ? uniqueButtons : ['premium_pdf', 'print_pdf', 'word']);
+    if (wantsDeckOnly && typeof window !== 'undefined') {
+      const mode = chosen.includes('pptx_premium') ? 'premium' : 'standard';
+      setTimeout(() => window.dispatchEvent(new CustomEvent('mia-to-deck', { detail: { mode } })), 180);
+    }
+  }
 }
 
 export async function resumeResearch(ctx: Ctx) {
@@ -779,6 +965,18 @@ async function editResearch(ctx: Ctx, steps: EditStep[], selected: number | null
       (step.files.length ? step.files : filesFor(draft)).forEach(file => files.add(file));
       continue;
     }
+    if (step.action === 'make_deck') {
+      const mode = /standard|plain|fast|عادي|سريع/i.test(step.instruction) ? 'standard' : 'premium';
+      const btn = mode === 'standard' ? 'make_deck_standard' : 'make_deck_premium';
+      reports.push(step.reply || (mode === 'standard'
+        ? 'تمام، هجهّزلك عرض PowerPoint عادي وسريع من نفس البحث ده دلوقتي…'
+        : 'تمام، هجهّزلك عرض PowerPoint بريميوم بالصور والمراجع من نفس البحث ده دلوقتي…'));
+      files.add(btn);
+      if (typeof window !== 'undefined') {
+        setTimeout(() => window.dispatchEvent(new CustomEvent('mia-to-deck', { detail: { mode } })), 180);
+      }
+      continue;
+    }
     const target = (number: number) => {
       if (number === 0 && step.action === 'add') return 0;
       const pos = order.indexOf(number);
@@ -851,6 +1049,17 @@ async function executeStep(ctx: Ctx, plan: EditStep, message: string, selected: 
   const items = deck ? p.slides!.map(s => s.plan.title) : p.outline!.map(o => o.heading);
   if (plan.action === 'answer') { ctx.progress(''); return ctx.say(plan.reply); }
   if (plan.action === 'send_files') { ctx.progress(''); return ctx.say(plan.reply || 'الملفات جاهزة، دوس على الزرار اللي تحت:', 'success', plan.files?.length ? plan.files : filesFor(p)); }
+  if (plan.action === 'make_deck') {
+    ctx.progress('');
+    const mode = /standard|plain|fast|عادي|سريع/i.test(plan.instruction) ? 'standard' : 'premium';
+    const btn = mode === 'standard' ? 'make_deck_standard' : 'make_deck_premium';
+    if (typeof window !== 'undefined') {
+      setTimeout(() => window.dispatchEvent(new CustomEvent('mia-to-deck', { detail: { mode } })), 180);
+    }
+    return ctx.say(plan.reply || (mode === 'standard'
+      ? 'تمام، هجهّزلك عرض PowerPoint عادي وسريع من نفس البحث ده دلوقتي…'
+      : 'تمام، هجهّزلك عرض PowerPoint بريميوم بالصور والمراجع من نفس البحث ده دلوقتي…'), 'success', [btn]);
+  }
   if (plan.action === 'cover') return editCover(ctx, message, plan.instruction);
   if (plan.action === 'pick_image') {
     ctx.progress('');
